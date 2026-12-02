@@ -5,7 +5,7 @@
 #   1. one job per day: every exposure takes the closest 720 s continuum (and the 45 s magnetogram closest to it),
 #      downloaded from JSOC, identified and deleted (poet_ts_day.sub)
 #   2. the filling factors over all the days: ident/<set label>/ and exposures.csv (poet_ts_collect.sub)
-# The simulation runs in CAUP/poet_sdo_timeseries.ipynb (copy ident/ and exposures.csv to poet/output/sdo_timeseries).
+# The simulation runs in CAUP/methodology/07_poet_sunsim.ipynb (part C; earlier CAUP/archive_20261122/poet_sdo_timeseries.ipynb) (copy ident/ and exposures.csv to poet/output/sdo_timeseries).
 # Test first on 3 days: condor_submit poet_ts_day.sub with poet_ts_days.txt cut to 3 days.
 JOB days    poet_ts_day.sub
 JOB collect poet_ts_collect.sub

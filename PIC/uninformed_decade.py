@@ -49,7 +49,9 @@ import uninformed_masks as um
 
 START, END = '2015-07-18', '2024-01-29'
 SIZE = 1024
-THRESHOLDS = dict(noise_th=8.0, I_th=0.8, A_th=10.0, faculae='plage')
+# environment variables UM_NOISE_TH, UM_I_TH, UM_A_TH (read at import, so also by the spawned workers) change them
+THRESHOLDS = dict(noise_th=float(os.environ.get('UM_NOISE_TH', 8.0)), I_th=float(os.environ.get('UM_I_TH', 0.8)),
+                  A_th=float(os.environ.get('UM_A_TH', 10.0)), faculae='plage')
 
 
 def _log(msg, path=None):
@@ -883,6 +885,9 @@ def run_train(a):
 def run_synth(a):
     from astropy.time import Time
     model = json.load(open(os.path.join(a.out, 'model', 'model.json')))
+    if model.get('thresholds', THRESHOLDS) != THRESHOLDS:
+        raise SystemExit('model.json trained with %s, but the thresholds are %s (UM_* environment variables)'
+                         % (model['thresholds'], THRESHOLDS))
     P = um.params(model['P'])
     year0 = model['year0']
     folder = os.path.join(a.out, 'synthetic')

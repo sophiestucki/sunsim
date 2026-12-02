@@ -1,0 +1,19 @@
+# Condor submit file, step 2 of uninformed_decade_rv.dag: training of the generator on all the masks (one job)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/uninformed_train_rv.sh
+
+# $1 = workers (processes of the features and of the synthetic masks)
+Arguments = "16"
+
+RequestCpus   = 16
+RequestMemory = 32GB
+RequestDisk   = 2GB
+
+Log    = logs/uninformed_train_rv.log
+Output = logs/uninformed_train_rv.out
+Error  = logs/uninformed_train_rv.err
+
+stream_output = True
+stream_error  = True
+
+Queue
