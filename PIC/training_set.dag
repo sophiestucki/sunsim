@@ -1,0 +1,21 @@
+# condor_submit_dag training_set.dag : a training set of CCF time series for a neural network, from the SDO forward
+# model of the decade as sweep_facula_B.dag (4096 px, 60 rings, hmi.M_45s, plage, ccf_norm = 2, Dumusque bisector
+# times mu on the spots, facula_B) over wide ranges of the parameters, also unphysical (training_design.py,
+# settings_training.sh): 100 sets of thresholds (B_th 8-100 G, I_th 0.5-1, A_th 1-500 uHem log-uniform; noise_th 8)
+# x 10 of 40 grids (T_sp 100-2500 K, B_fc 0-600 G, convective_shift 0-3) = 1000 simulations, everything in
+# ${BASE}/training_set:
+#   1. the grids of every (Temp, B_fc, CS) of grids_training.txt (build_grids_training.sub)            } at the same time
+#   2. identification in 80 blocks of days, the 100 sets of thresholds at once (identify_training.sub) }
+#   3. the days still missing and the filling factors of every set (aggregate_training.sub)
+#   4. one simulation per line of parameters_training.txt (run_training.sub)
+#   5. training_set.npz (collect_training.sub; it runs even if some simulations failed)
+JOB grids     build_grids_training.sub
+JOB ident     identify_training.sub
+JOB aggregate aggregate_training.sub
+JOB sets      run_training.sub
+JOB collect   collect_training.sub
+PARENT ident CHILD aggregate
+PARENT grids aggregate CHILD sets
+PARENT sets  CHILD collect
+SCRIPT POST ident /bin/true
+SCRIPT POST sets  /bin/true

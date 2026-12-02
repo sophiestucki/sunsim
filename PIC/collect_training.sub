@@ -1,0 +1,13 @@
+# Condor submit file, step 5 of training_set.dag: training_set.npz from all the simulations (one job)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/collect_training.sh
+
+RequestCpus   = 1
+RequestMemory = 8GB
+RequestDisk   = 1GB
+
+Log    = logs/collect_training.log
+Output = logs/collect_training.out
+Error  = logs/collect_training.err
+
+Queue

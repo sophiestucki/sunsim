@@ -1,0 +1,21 @@
+# Condor submit file, step 4 of training_set.dag: one simulation per line of parameters_training.txt
+# (noise_th, B_th, I_th, A_th, B_fc, Temp, CS), after build_grids_training.sub and aggregate_training.sub
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/run_training.sh
+
+# $1 = OMP_NUM_THREADS, $2 = noise_th, $3 = B_th, $4 = I_th, $5 = A_th, $6 = B_fc, $7 = Temp, $8 = CS
+Arguments = "8 $(noise_th) $(B_th) $(I_th) $(A_th) $(B_fc) $(Temp) $(CS)"
+
+max_materialize = 50
+RequestCpus   = 8
+RequestMemory = 24GB
+RequestDisk   = 1GB
+
+Log    = logs/training_B_$(B_th)_I_$(I_th)_A_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_cs_$(CS).log
+Output = logs/training_B_$(B_th)_I_$(I_th)_A_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_cs_$(CS).out
+Error  = logs/training_B_$(B_th)_I_$(I_th)_A_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_cs_$(CS).err
+
+stream_output = True
+stream_error  = True
+
+Queue noise_th, B_th, I_th, A_th, B_fc, Temp, CS from parameters_training.txt

@@ -1,0 +1,17 @@
+# Condor submit file, step 1 of training_set.dag: the grids (60 rings, ccf_norm = 2, Dumusque bisector times mu of
+# amplitude CS, facula_B = B_fc) of every line of grids_training.txt, one job each
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/build_grids_training.sh
+
+# $1 = threads, $2 = Temp, $3 = B_fc, $4 = CS
+Arguments  = "1 $(Temp) $(B_fc) $(CS)"
+
+RequestCpus   = 10
+RequestMemory = 16GB
+RequestDisk   = 10GB
+
+Log    = logs/build_grids_training_T_$(Temp)_Bfc_$(B_fc)_cs_$(CS).log
+Output = logs/build_grids_training_T_$(Temp)_Bfc_$(B_fc)_cs_$(CS).out
+Error  = logs/build_grids_training_T_$(Temp)_Bfc_$(B_fc)_cs_$(CS).err
+
+Queue Temp, B_fc, CS from grids_training.txt
