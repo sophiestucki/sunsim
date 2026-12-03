@@ -1,0 +1,10 @@
+# condor_submit_dag supergranulation_window_nonet.dag : test of supergranulation_window.dag with the network removed
+# from the dopplergrams too (the pixels active at all in the start or the end identification of the window: spot,
+# plage or network), on the 10 days of supergranulation_window_nonet_days.txt (settings_supergranulation_window_nonet.sh):
+#   1. one job per day (supergranulation_window_nonet_day.sub)
+#   2. window averages, simulations, statistics and figures (supergranulation_window_nonet_collect.sub)
+# To compare: the same days in the results of supergranulation_window.dag (network kept quiet).
+JOB days    supergranulation_window_nonet_day.sub
+JOB collect supergranulation_window_nonet_collect.sub
+PARENT days CHILD collect
+SCRIPT POST days /bin/true

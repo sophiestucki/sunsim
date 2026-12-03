@@ -1,0 +1,14 @@
+# Condor submit file, step 2 of supergranulation_window.dag: window averages, simulations, statistics and figures of all the days (after the days)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/supergranulation_window_collect.sh
+Arguments  = "8"
+
+RequestCpus   = 8
+RequestMemory = 16GB
+RequestDisk   = 2GB
+
+Log    = logs/sgw_collect.log
+Output = logs/sgw_collect.out
+Error  = logs/sgw_collect.err
+
+Queue

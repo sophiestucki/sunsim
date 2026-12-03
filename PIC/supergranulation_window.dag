@@ -1,0 +1,12 @@
+# condor_submit_dag supergranulation_window.dag : supergranulation_haywood.dag (2021-05-01 to 2021-08-01) with the
+# best RV parameter set (I_th 0.87, A_th 20, T_sp 487 K, B_fc 250 G) and 720 s windows that start at an
+# identification (settings_supergranulation_window.sh):
+#   1. one job per day of supergranulation_haywood_days.txt: the identifications at the start and the end of the
+#      window of every exposure, the 45 s dopplergrams of the window with the pixels quiet in both, JPL velocities
+#      (supergranulation_window_day.sub)
+#   2. all the days: window averages, simulations with the start identification, statistics and figures
+#      (supergranulation_window_collect.sub; it runs even if some days failed: only the complete days are used)
+JOB days    supergranulation_window_day.sub
+JOB collect supergranulation_window_collect.sub
+PARENT days CHILD collect
+SCRIPT POST days /bin/true

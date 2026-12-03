@@ -12,6 +12,9 @@ for a whole period (on PIC). Two steps:
       of every exposure from JPL Horizons (observations.sun_barycentric_rv, eq. 1). The FITS files are deleted right
       after every epoch / frame. A day can be started again: what is done is skipped. --dry-run: only the matching and
       the size of the downloads.
+      --window-mode start: the window of every exposure starts at the 720 s epoch at or before its middle and ends at
+      the epoch window s later; the start epoch is the identification of the simulation, and the frames of the window
+      are projected with the pixels quiet in both identifications (a pixel active in one of the maps is removed).
   python supergranulation_haywood.py collect --out DIR --start DATE --conf CONF [...]
       All the days: the rotation of eq. 12-13 fitted on the frames of every day (a1, a2, a3; supergranulation.fit_rotation)
       and removed, the corrected dopplergrams averaged over the window of every exposure (the p modes cancel) and
@@ -300,6 +303,199 @@ def run_day(a):
     return 1 if failed else 0
 
 
+def window_centre(jd_start, window):
+    """JD of the centre of the window [jd_start, jd_start + window) of the 45 s frames: the frames within window / 2 of
+    it are those from jd_start on, the last one 45 s before jd_start + window (window / 45 s frames)."""
+    from sunsim import supergranulation as sg
+    return np.asarray(jd_start, dtype=np.float64) + (window - sg.CADENCE_45S) / 2 / 86400
+
+
+def run_day_window(a):
+    """The day step with --window-mode start: every exposure takes the window of `window` s that starts at the 720 s
+    continuum epoch at or before its middle (the window contains it), the identification at the start of the window
+    (its filling factors: the simulation of the exposure) and the one at its end (the continuum epoch window s later,
+    within 45 s). The 45 s frames of the window [start, start + window) are projected with the pixels that are quiet in
+    both identifications (a pixel active in one of the two maps is removed). Frames: frames45/<start>_<frame>.npz, with
+    epoch = the start of their window (collect averages the frames of every window, not by time)."""
+    from sunsim import observations as obs
+    from sunsim import supergranulation as sg
+
+    folder = os.path.join(a.out, 'days', a.date)
+    for sub in ('epochs', 'frames45'):
+        os.makedirs(os.path.join(folder, sub), exist_ok=True)
+    done_file = os.path.join(folder, 'done.json')
+    if os.path.exists(done_file) and not a.dry_run:
+        os.remove(done_file)
+
+    h = obs.load_harpsn(a.harpsn, a.date, end=a.date, daily=False, quality=a.quality)
+    if 'jd_start' not in h or 'rv_raw' not in h:
+        sys.exit('load_harpsn gives no jd_start / rv_raw: update sunsim')
+    n_exp = len(h['jd'])
+    _log('%s: %d exposures' % (a.date, n_exp))
+    if n_exp == 0:
+        if not a.dry_run:
+            json.dump({'date': a.date, 'n_exp': 0}, open(done_file, 'w'))
+        return 0
+
+    # ---- windows: the continuum epoch at or before the middle of every exposure (start) and the one `window` s later
+    win = a.window / 86400
+    jd0, jd1 = h['jd'].min() - 2 * win, h['jd'].max() + 2 * win
+    rec = {k: sg.query_records(sg.SERIES[k][0], jd0, jd1) for k in sg.SERIES}
+    slots = rec['continuum']
+    sj = slots['jd'].values if len(slots) else np.array([])
+
+    def epoch_of(k):
+        km, _ = sg.closest(sj[k], rec['magnetogram']['jd'].values)
+        return {'continuum': slots['T_REC'].values[k], 'magnetogram': rec['magnetogram']['T_REC'].values[km[0]],
+                'jd': float(sj[k])}
+
+    exp_trec = np.array([''] * n_exp, dtype=object)
+    exp_end = np.array([''] * n_exp, dtype=object)
+    exp_dt = np.full(n_exp, np.inf)
+    jd_window = np.full(n_exp, np.nan)
+    windows, epochs = {}, {}
+    if len(sj) and len(rec['magnetogram']):
+        for i, m in enumerate(h['jd']):
+            k = int(np.searchsorted(sj, m, side='right')) - 1
+            if k < 0 or (m - sj[k]) >= win:
+                continue                                 # no continuum epoch in the window before the exposure
+            ke, dte = sg.closest(sj[k] + win, sj)
+            if dte[0] > sg.CADENCE_45S:
+                continue                                 # no continuum epoch at the end of the window
+            ke = int(ke[0])
+            start, end = epoch_of(k), epoch_of(ke)
+            epochs[start['continuum']], epochs[end['continuum']] = start, end
+            windows[start['continuum']] = {'start': start['continuum'], 'end': end['continuum'], 'jd': start['jd']}
+            exp_trec[i], exp_end[i] = start['continuum'], end['continuum']
+            exp_dt[i], jd_window[i] = (m - sj[k]) * 86400, sj[k]
+    _log('%d exposures in %d windows of %.0f s (%d identifications)'
+         % (np.isfinite(exp_dt).sum(), len(windows), a.window, len(epochs)))
+
+    # ---- the 45 s frames of every window
+    frames = {w: [] for w in windows}
+    if windows:
+        js = np.array([w['jd'] for w in windows.values()])
+        r45 = sg.query_records(sg.SERIES_45S[0], js.min() - win, js.max() + 2 * win)
+        for w, info in windows.items():
+            c = window_centre(info['jd'], a.window)
+            sel = np.abs(r45['jd'].values - c) * 86400 <= a.window / 2
+            frames[w] = list(r45['T_REC'].values[sel])
+    n_frames = sum(len(f) for f in frames.values())
+
+    def frame_path(w, t):
+        return os.path.join(folder, 'frames45', '%s_%s.npz' % (_key(w), _key(t)))
+
+    def window_done(w):
+        return (os.path.exists(os.path.join(folder, 'epochs', _key(w) + '.npz'))
+                and all(os.path.exists(frame_path(w, t)) for t in frames[w]))
+
+    todo = sorted((w for w in windows if not window_done(w)), key=lambda w: windows[w]['jd'])
+    if a.limit:
+        todo = todo[:a.limit]
+    need = sorted({windows[w][s] for w in todo for s in ('start', 'end')}, key=lambda t: epochs[t]['jd'])
+    n_todo_f = sum(len([t for t in frames[w] if not os.path.exists(frame_path(w, t))]) for w in todo)
+    _log('to do: %d of %d windows, %d identifications (~%.1f GB), %d of %d frames of 45 s (~%.1f GB); all deleted '
+         'after processing' % (len(todo), len(windows), len(need), 0.035 * len(need), n_todo_f, n_frames,
+                               0.018 * n_todo_f))
+
+    if not a.dry_run:
+        jpl = obs.sun_barycentric_rv(h['jd'])
+        np.savez(os.path.join(folder, 'exposures.npz'), **{k: h[k] for k in HARPSN_KEYS if k in h},
+                 v_sun=jpl['v'], lt=jpl['lt'], rr=jpl['rr'], exp_trec=exp_trec.astype(str), exp_dt=exp_dt,
+                 exp_end=exp_end.astype(str), jd_window=jd_window, epochs=json.dumps(sorted(epochs.values(),
+                                                                                         key=lambda e: e['jd'])))
+    if a.dry_run:
+        return 0
+
+    thresholds = dict(noise_th=a.noise_th, B_th=a.B_th, I_th=a.I_th, A_th=a.A_th, mu_area=a.mu_area, faculae=a.faculae)
+    fits_dir = tempfile.mkdtemp(prefix='hmi_', dir=a.tmp)
+    failed = 0
+    fetch45 = lambda t: sg.fetch_record(sg.SERIES_45S[0], t, sg.SERIES_45S[1], fits_dir)
+    contexts, left = {}, list(todo)
+    try:
+        t0 = time.time()
+        for k, (t_ep, files) in enumerate(sg.prefetch(need, lambda t: sg.fetch_epoch(epochs[t], fits_dir), workers=1,
+                                                      ahead=1), 1):
+            e = epochs[t_ep]
+            if isinstance(files, Exception):
+                failed += 1
+                _log('[%d/%d] %s: download failed (%s)' % (k, len(need), t_ep, str(files)[:150]))
+                contexts[t_ep] = None
+            else:
+                try:
+                    r = sg.identify_epoch(files, size=a.size, n_rings=a.n_rings, thresholds=thresholds,
+                                          network_velocity=a.network_velocity)
+                    info = {key: float(r[key]) for key in ('ff_sp_disc', 'ff_fc_disc', 'ff_nt_disc', 'n_spots',
+                                                           'n_plages')}
+                    info.update({key: e[key] for key in ('continuum', 'magnetogram', 'jd')})
+                    np.savez(os.path.join(folder, 'epochs', _key(t_ep) + '.npz'), ff_sp=r['ff_sp'], ff_fc=r['ff_fc'],
+                             info=json.dumps(info))
+                    contexts[t_ep] = {key: r['context'][key] for key in ('lo', 'hi', 'size', 'quiet', 'weight', 'crpix')}
+                    del r
+                except Exception as err:
+                    failed += 1
+                    _log('[%d/%d] %s: not processed (%s)' % (k, len(need), t_ep, str(err)[:150]))
+                    contexts[t_ep] = None
+                finally:
+                    for p, _ in files.values():
+                        if os.path.exists(p):
+                            os.remove(p)
+
+            # ---- the windows whose two identifications are there: their frames with the pixels quiet in both
+            for w in [w for w in left if windows[w]['start'] in contexts and windows[w]['end'] in contexts]:
+                left.remove(w)
+                c0, c1 = contexts[windows[w]['start']], contexts[windows[w]['end']]
+                todo_f = [t for t in frames[w] if not os.path.exists(frame_path(w, t))]
+                if c0 is None or c1 is None:
+                    failed += 1
+                    _log('window %s: an identification is missing, %d frames not done' % (w, len(todo_f)))
+                    continue
+                if c0['quiet'].shape != c1['quiet'].shape or (c0['lo'], c0['hi']) != (c1['lo'], c1['hi']):
+                    failed += 1
+                    _log('window %s: the two identifications have other disc squares, not done' % w)
+                    continue
+                ctx = dict(c0, quiet=c0['quiet'] & c1['quiet'])
+                for t_rec, f45 in sg.prefetch(todo_f, fetch45, workers=a.workers, ahead=a.workers):
+                    if isinstance(f45, Exception):
+                        failed += 1
+                        _log('%s: download failed (%s)' % (t_rec, str(f45)[:150]))
+                        continue
+                    try:
+                        fr = sg.frame_cell_sums(f45, ctx, n_rings=a.n_rings, mu_min=a.mu_min)
+                        np.savez(frame_path(w, t_rec), swv=fr['swv'].astype(np.float32),
+                                 sw=fr['sw'].astype(np.float32), swg=fr['swg'].astype(np.float32), t_rec=t_rec,
+                                 epoch=w, epoch_end=windows[w]['end'],
+                                 info=json.dumps({key: float(fr[key]) for key in FRAME_INFO}))
+                        del fr
+                    except Exception as err:
+                        failed += 1
+                        _log('%s: not processed (%s)' % (t_rec, str(err)[:150]))
+                    finally:
+                        if os.path.exists(f45[0]):
+                            os.remove(f45[0])
+                del ctx
+                el = time.time() - t0
+                _log('window %s (%d frames), %.0f s, %d windows left' % (w, len(todo_f), el, len(left)))
+            # the identifications no window left needs
+            still = {windows[w][s] for w in left for s in ('start', 'end')}
+            for t in [t for t in contexts if t not in still]:
+                contexts.pop(t)
+    finally:
+        shutil.rmtree(fits_dir, ignore_errors=True)
+
+    n_ep = len([f for f in os.listdir(os.path.join(folder, 'epochs')) if f.endswith('.npz')])
+    n_fr = len([f for f in os.listdir(os.path.join(folder, 'frames45')) if f.endswith('.npz')])
+    if not a.limit:
+        json.dump({'date': a.date, 'n_exp': n_exp, 'n_epochs': len(epochs), 'epochs_done': n_ep,
+                   'n_windows': len(windows), 'n_frames': n_frames, 'frames_done': n_fr, 'failed': failed,
+                   'window': a.window, 'window_mode': 'start', 'mu_min': a.mu_min,
+                   'network_velocity': a.network_velocity, 'rotation': 'fitted per day (collect)',
+                   'n_rings': a.n_rings, 'size': a.size, 'thresholds': thresholds}, open(done_file, 'w'), indent=1)
+    _log('%s done: %d / %d identifications, %d / %d frames, %d failed'
+         % (a.date, n_ep, len(epochs), n_fr, n_frames, failed))
+    return 1 if failed else 0
+
+
 # =============================================================================================
 # all the days
 # =============================================================================================
@@ -375,6 +571,8 @@ def load_days(out, n_rings):
                         raise ValueError('%s: frames without the images of the rotation (Table 1 removed): run the day '
                                          'step again' % d)
                     i = json.loads(str(z['info']))
+                    if 'epoch' in z.files:
+                        i['epoch'] = _key(str(z['epoch']))  # the epoch of the frame (the start of its window)
                     jd45.append(i['jd']); swv.append(z['swv']); sw.append(z['sw']); swg.append(z['swg']); info.append(i)
         if jd45:
             frames[d] = (np.array(jd45), np.array(swv, dtype=np.float64), np.array(sw, dtype=np.float64),
@@ -385,6 +583,22 @@ def load_days(out, n_rings):
     ex = {k: v[keep] for k, v in ex.items()}
     ep = {k: np.array(v) for k, v in ep.items()}
     return ex, ep, frames, windows
+
+
+def window_average_by_epoch(frame_epochs, swv, sw, exp_epochs, window, min_fill):
+    """As supergranulation.window_average, with the frames of every exposure those of its window (frame_epochs ==
+    the epoch of the start of the window of the exposure, --window-mode start)."""
+    from sunsim import supergranulation as sg
+    n_cells = swv.shape[1]
+    v_out, sw_out = np.full((len(exp_epochs), n_cells), np.nan), np.zeros((len(exp_epochs), n_cells))
+    n = np.zeros(len(exp_epochs), dtype=np.int64)
+    for i, e in enumerate(exp_epochs):
+        sel = frame_epochs == e
+        n[i] = sel.sum()
+        if n[i]:
+            sw_out[i] = sw[sel].sum(axis=0)
+            v_out[i] = sg.cell_velocities(swv[sel].sum(axis=0), sw_out[i])
+    return v_out, sw_out, n, n >= min_fill * window / sg.CADENCE_45S
 
 
 def run_collect(a):
@@ -452,8 +666,16 @@ def run_collect(a):
         if len(m):
             o = np.argsort(jd45)
             ex['obs_vr'][m] = np.interp(ex['jd'][m], jd45[o], vr45[o])
-            v_exp[m], sw_exp[m], n45[m], ok45[m] = sg.window_average(jd45, sg.remove_rotation(swv, swg, alphas), sw,
-                                                                     ex['jd'][m], window=window, min_fill=a.min_fill)
+            if 'exp_end' in ex:
+                # --window-mode start: the frames of the window of every exposure (projected with its own quiet
+                # pixels), selected by their epoch, not by time
+                v_exp[m], sw_exp[m], n45[m], ok45[m] = window_average_by_epoch(
+                    np.array([i.get('epoch', '') for i in info]), sg.remove_rotation(swv, swg, alphas), sw,
+                    [_key(t) for t in ex['exp_trec'][m]], window, a.min_fill)
+            else:
+                v_exp[m], sw_exp[m], n45[m], ok45[m] = sg.window_average(jd45, sg.remove_rotation(swv, swg, alphas),
+                                                                         sw, ex['jd'][m], window=window,
+                                                                         min_fill=a.min_fill)
         rows += [dict(i, day=d) for i in info]
     pd.DataFrame(rows).to_csv(os.path.join(res_dir, 'frames.csv'), index=False)
     rot = pd.DataFrame(rot)
@@ -829,6 +1051,11 @@ def main(argv=None):
     d.add_argument('--max-dt', type=float, default=900.0, help='[s] exposures farther from an HMI epoch are not used')
     d.add_argument('--window', type=float, default=720.0,
                    help='[s] the 45 s dopplergrams within window / 2 of the middle of every exposure are averaged')
+    d.add_argument('--window-mode', default='centred', choices=('centred', 'start'),
+                   help='centred: the frames within window / 2 of the middle of every exposure, projected with the '
+                        'quiet pixels of the closest epoch; start: the window of the 720 s epoch at or before the middle '
+                        'of the exposure (identification of the simulation) to the epoch window s later, the frames '
+                        'projected with the pixels quiet in both identifications (run_day_window)')
     d.add_argument('--mu-min', type=float, default=0.1, help='only the pixels with mu > this are projected')
     d.add_argument('--workers', type=int, default=1, help='downloads at the same time')
     d.add_argument('--tmp', default=None, help='folder of the FITS files (deleted after every epoch / frame)')
@@ -879,6 +1106,10 @@ def main(argv=None):
 
     a = p.parse_args(argv)
     if a.step == 'day':
+        if a.window_mode == 'start':
+            if a.margin_px or a.move_masks:
+                p.error('--window-mode start: no --margin-px or --move-masks')
+            return run_day_window(a)
         return run_day(a)
     import matplotlib
     matplotlib.use('Agg')                            # no display on PIC (the notebooks keep their backend)
