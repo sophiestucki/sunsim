@@ -10,5 +10,5 @@ export OMP_NUM_THREADS=$1 NUMBA_NUM_THREADS=$1
 day=$2
 
 python "${PIPELINES}/supergranulation_haywood.py" day --date "$day" --out "$SG_OUT" --harpsn "$HARPSN" \
-       --size "$SG_SIZE" --n-rings "$SG_RINGS" $SG_THRESHOLDS --window "$SG_WINDOW" --window-mode start --no-network-velocity \
+       --size "$SG_SIZE" --n-rings "$SG_RINGS" $SG_THRESHOLDS --window "$SG_WINDOW" --window-mode start --max-fallback "$SG_MAX_FALLBACK" --no-network-velocity \
        --mu-min "$SG_MU_MIN" --workers "$SG_WORKERS" --tmp "${_CONDOR_SCRATCH_DIR:-${TMPDIR:-/tmp}}"

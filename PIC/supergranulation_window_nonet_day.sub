@@ -11,6 +11,9 @@ RequestCpus   = 10
 RequestMemory = 8GB
 RequestDisk   = 2GB
 
+# a day that failed (download, time limit) is started again: what is done is skipped
+max_retries = 2
+
 Log    = logs/sgwn_day_$(day).log
 Output = logs/sgwn_day_$(day).out
 Error  = logs/sgwn_day_$(day).err

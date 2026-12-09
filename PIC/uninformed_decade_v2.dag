@@ -1,0 +1,10 @@
+# condor_submit_dag uninformed_decade_v2.dag : the generator trained again on the SDO masks of uninformed_decade.dag
+# (no new maps) with one amplitude per cycle and elongated, tilted and sheared plage (settings_uninformed_v2.sh),
+# everything in ${BASE}/uninformed_decade_v2 (the results of uninformed_decade.dag are left as they are):
+#   1. the training (uninformed_train_v2.sub)
+#   2. 3 months of synthetic masks at the solar minimum and maximum (uninformed_synth_v2.sub)
+#   3. the whole decade at the days of the SDO masks, ff and patch shapes only (uninformed_synth_decade_v2.sub)
+JOB train   uninformed_train_v2.sub
+JOB synth   uninformed_synth_v2.sub
+JOB decade  uninformed_synth_decade_v2.sub
+PARENT train CHILD synth decade

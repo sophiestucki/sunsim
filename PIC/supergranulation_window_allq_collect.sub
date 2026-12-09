@@ -1,0 +1,14 @@
+# Condor submit file, supergranulation_window_allq.dag: SunSim at every HARPS-N exposure (all qualities) from the days of supergranulation_window.dag
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/supergranulation_window_allq_collect.sh
+Arguments  = "8"
+
+RequestCpus   = 8
+RequestMemory = 16GB
+RequestDisk   = 2GB
+
+Log    = logs/sgw_allq_collect.log
+Output = logs/sgw_allq_collect.out
+Error  = logs/sgw_allq_collect.err
+
+Queue

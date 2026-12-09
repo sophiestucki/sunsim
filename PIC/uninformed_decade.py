@@ -28,6 +28,14 @@ The model of uninformed_masks_model.ipynb (starsim codes+tests) trained on the d
       the decade if --max auto) at the dates and sizes of the SDO masks, n-real realizations, written in
       DIR/synthetic/<min|max>_<k>/ (as sunsim.sdo writes them), and the statistics of SDO and of the synthetic masks
       through the same extraction in DIR/synthetic/statistics.pkl.
+  python uninformed_decade.py synth-decade --out DIR [--n-real 2]
+      n-real realizations of the whole decade at the dates and sizes of the SDO masks (the regions of a realization
+      continuous over the decade), through the same extraction: filling factors, regions, pores and shapes of the
+      plage patches of every day, of SDO and of the realizations, in DIR/synthetic/decade.pkl (no masks written).
+
+  train options of uninformed_decade_v2.dag: --cycle-amps (one amplitude per cycle, cycle_amp) and --elong-grid /
+  --tilt-grid (shape of the plage: fac_elong = texture_elong and fac_tilt calibrated on the plage patches of at
+  least SHAPE_MSH, fac_shear = 1); without them the training is that of uninformed_decade.dag.
 """
 import argparse
 import glob
@@ -221,6 +229,7 @@ GATE_DEG = 4.0
 MAX_GAP = 2.5
 VISIBLE = 120 / 360
 PROF_W = 20.0       # weight of the plage profile around regions in the cost of the faculae
+SHAPE_MSH = 300.0   # plage patches of at least this area [MSH]: their elongation (east-west / north-south extent)
 um.A_TH = THRESHOLDS['A_th']                        # plage / network cut of the synthetic masks = that of the SDO masks
 
 
@@ -348,13 +357,38 @@ def day_features(day):
 
     surface = msh.sum()                                    # deprojected area of the disc with mu > MU_MIN [MSH]
     rings, profile = facula_profile(g, sp, fc, regions)
+    shapes = patch_shapes(g, good, msh, fc, labp, npl)
     # pores next to a region (closer than NEST_DEG)
     near = [min([ang_dist(p['vec'], r['vec']) for r in regions] + [180.0]) < NEST_DEG for p in pores]
     return dict(t=day['t'], date=day['date'], B0=B0, L0=L0, regions=regions, pores=pores,
                 pores_near=np.mean(near) if near else np.nan,
                 ff_sp=(msh * sp).sum() / surface, ff_fc=(msh * fc).sum() / surface, surface=surface,
                 spotless_plage=np.asarray(spotless), rings=rings, profile=profile, patch_area=patch_area,
-                ff_small=(msh * small).sum() / surface, small_lat=small_lat, small_mu=small_mu)
+                ff_small=(msh * small).sum() / surface, small_lat=small_lat, small_mu=small_mu, shapes=shapes)
+
+
+def patch_shapes(g, good, msh, fc, labp, npl, min_msh=SHAPE_MSH):
+    """Shape of the plage patches of at least min_msh MSH: rows (plage area [MSH], east-west / north-south rms extent,
+    correlation of the two, latitude [deg]), from the second moments of the pixels (weights msh) in the tangent plane
+    at the centre of the patch."""
+    out = []
+    if npl:
+        area = nd.sum(np.where(fc, msh, 0), labp, np.arange(1, npl + 1))
+        objs = nd.find_objects(labp)
+        for k in np.nonzero(area >= min_msh)[0]:
+            sl = objs[k]
+            m = (labp[sl] == k + 1) & good[sl]
+            w = msh[sl][m]
+            V = g['vec'][sl][m].astype(float)
+            c = (w[:, None] * V).sum(axis=0)
+            c /= np.linalg.norm(c)
+            lat, lon = np.arcsin(c[2]), np.arctan2(c[1], c[0])
+            x = V @ np.array([-np.sin(lon), np.cos(lon), 0])
+            y = V @ np.array([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)])
+            x, y = x - np.average(x, weights=w), y - np.average(y, weights=w)
+            cxx, cyy, cxy = (np.average(u, weights=w) for u in (x * x, y * y, x * y))
+            out.append((area[k], np.sqrt(cxx / cyy), cxy / np.sqrt(cxx * cyy), lat / DEG))
+    return np.array(out).reshape(-1, 4)
 
 
 def facula_profile(g, sp, fc, regions, rings=np.arange(0, 21, 1.0)):
@@ -537,7 +571,7 @@ def sdo_features(days, cache, workers, log):
     feats = {}
     if os.path.exists(cache):
         feats = pickle.load(open(cache, 'rb'))
-    todo = [d for d in days if d['date'] not in feats]
+    todo = [d for d in days if 'shapes' not in feats.get(d['date'], {})]       # also the days cached without shapes
     _log('features: %d days to do, %d cached' % (len(todo), len(feats)), log)
     if todo:
         t_run = time.time()
@@ -560,7 +594,8 @@ def _cycle_terms(years, P):
     years = np.asarray(years, dtype=float)
     k = np.floor((years - P['cycle_start']) / per)
     x = np.array([years - (P['cycle_start'] + kk * per) for kk in (k, k - 1)])
-    return um._shape(x, b) / peak, x
+    amp = np.array([um.cycle_amplitude(kk, P) for kk in (k, k - 1)])
+    return um._shape(x, b) / peak * amp, x
 
 
 def bins_table(feats, tracks, year0, width=91.0):
@@ -619,27 +654,32 @@ def fit_parameters(S, P, A_sat=None):
     return P
 
 
-def fit_cycles(rows, birth_year, birth_abslat, P):
-    """Emergence rate (rate_max, cycle_start, cycle_width; Poisson on the births of the bins), butterfly latitudes
-    (lat_start, lat_tau, lat_sigma; folded gaussians of the two cycles weighted by their rates, on every birth) and the
-    pores against the activity (pore_rate_min, pore_rate: straight line through the pores per day of the bins)."""
+def fit_cycles(rows, birth_year, birth_abslat, P, cycle_amps=False):
+    """Emergence rate (rate_max, cycle_start, cycle_width; Poisson on the births of the bins; with cycle_amps also the
+    amplitude of the next cycle relative to the first, cycle_amp = [1, a]), butterfly latitudes (lat_start, lat_tau,
+    lat_sigma; folded gaussians of the two cycles weighted by their rates, on every birth) and the pores against the
+    activity (pore_rate_min, pore_rate: straight line through the pores per day of the bins)."""
     from scipy.optimize import minimize
-    P = dict(P, rate=None, lat_mean=None)
+    P = dict(P, rate=None, lat_mean=None, cycle_amp=None)
     yr = np.array([r['year'] for r in rows])
     nb = np.array([r['births'] for r in rows])
     ne = np.array([r['n_eff'] for r in rows])
 
     def nll_rate(x):
-        Q = dict(P, cycle_start=x[1], cycle_width=np.exp(x[2]))
+        Q = dict(P, cycle_start=x[1], cycle_width=np.exp(x[2]), cycle_amp=[1.0, np.exp(x[3])] if cycle_amps else None)
         mu = np.exp(x[0]) * _cycle_terms(yr, Q)[0].sum(axis=0) * ne * VISIBLE + 1e-9
         return np.sum(mu - nb * np.log(mu))
 
-    # bounds: cycle 24 started at 2008.96 (cycle 25 at 2019.96 with cycle_period = 11); widths and drifts of the Sun
-    best = min((minimize(nll_rate, [np.log(r0), s0, np.log(4.0)], method='Nelder-Mead',
-                         bounds=[(np.log(0.05), np.log(100.0)), (2006.0, 2012.0), (np.log(2.0), np.log(8.0))],
+    # bounds: cycle 24 started at 2008.96 (cycle 25 at 2019.96 with cycle_period = 11); widths and drifts of the Sun;
+    # amplitude of the next cycle 0.25-4
+    x_amp, b_amp = ([0.0], [(np.log(0.25), np.log(4.0))]) if cycle_amps else ([], [])
+    best = min((minimize(nll_rate, [np.log(r0), s0, np.log(4.0)] + x_amp, method='Nelder-Mead',
+                         bounds=[(np.log(0.05), np.log(100.0)), (2006.0, 2012.0), (np.log(2.0), np.log(8.0))] + b_amp,
                          options=dict(xatol=1e-4, fatol=1e-6, maxiter=4000))
                 for r0 in (1.0, 3.0, 10.0) for s0 in (2008.0, 2009.0, 2010.0)), key=lambda r: r.fun)
     P['rate_max'], P['cycle_start'], P['cycle_width'] = float(np.exp(best.x[0])), float(best.x[1]), float(np.exp(best.x[2]))
+    if cycle_amps:
+        P['cycle_amp'] = [1.0, float(np.exp(best.x[3]))]
 
     r, x = _cycle_terms(birth_year, P)
     w = r / np.maximum(r.sum(axis=0), 1e-12)
@@ -787,6 +827,41 @@ def calibrate_background(P, feats, wins, sizes, year0, workers, log, level_grid,
     return P, rows
 
 
+def shape_stats(feats):
+    """Median east-west / north-south extent and median correlation x sign(latitude) (< 0: west end towards the
+    equator) of the plage patches of at least SHAPE_MSH, and their number."""
+    X = np.concatenate([f['shapes'] for f in feats] + [np.zeros((0, 4))])
+    if not len(X):
+        return np.nan, np.nan, 0
+    return float(np.median(X[:, 1])), float(np.median(X[:, 2] * np.sign(X[:, 3]))), len(X)
+
+
+def calibrate_shape(P, feats, wins, sizes, year0, workers, log, elong_grid, tilt_grid, every=4, seeds=(1, 2)):
+    """Shape of the plage: fac_elong (with texture_elong = fac_elong: the texture breaks the plage into fragments and
+    sets the outline of the patches, a round texture keeps them round) and fac_tilt (fac_shear = 1, the differential
+    rotation of the Sun) on the median elongation and the median tilt (correlation x sign(lat)) of the plage patches
+    of at least SHAPE_MSH."""
+    days = _day_tuples(feats, np.concatenate([w[::every] for w in wins]), sizes)
+    el_t, ti_t, n_t = shape_stats([feats[i] for w in wins for i in w[::every]])
+    grid = [(e, ti) for e in elong_grid for ti in tilt_grid]
+    tasks = [(dict(P, fac_elong=e, texture_elong=e, fac_tilt=ti, fac_shear=1.0), year0, days, s)
+             for e, ti in grid for s in seeds]
+    with _pool(workers) as pool:
+        res = pool.map(_plage_of_days, tasks)
+    best, rows = None, []
+    for j, (e, ti) in enumerate(grid):
+        el, tl, n = shape_stats([f for s in range(len(seeds)) for f in res[j * len(seeds) + s]])
+        c = float(np.log(el / el_t)**2 + (tl - ti_t)**2) if n else np.inf
+        rows.append(dict(fac_elong=e, fac_tilt=ti, elong=el, tilt=tl, n=n, elong_target=el_t, tilt_target=ti_t,
+                         n_target=n_t, cost=c))
+        _log('  fac_elong %.1f fac_tilt %.2f -> elongation %.2f (SDO %.2f), tilt %.2f (%.2f), %d patches (%d)'
+             % (e, ti, el, el_t, tl, ti_t, n, n_t), log)
+        if best is None or c < best[-1]:
+            best = (e, ti, c)
+    _log('shape: fac_elong = texture_elong %g, fac_tilt %g, fac_shear 1' % best[:2], log)
+    return dict(P, fac_elong=float(best[0]), texture_elong=float(best[0]), fac_tilt=float(best[1]), fac_shear=1.0), rows
+
+
 def calibrate_faculae(P, feats, wins, sizes, year0, workers, log, k_grid, tau_grid, rate_grid, every=4, seeds=(1, 2)):
     """Faculae (9 of the notebook): k_fac, tau_fac and spotless_rate (plage-only regions at activity 1, scaled with
     the activity: spotless_rate_min = 0) on the mean plage filling factor of every window, the share of the plage in
@@ -822,7 +897,8 @@ def calibrate_faculae(P, feats, wins, sizes, year0, workers, log, k_grid, tau_gr
 
 
 def _jsonable(P):
-    return {k: (None if v is None else float(v) if isinstance(v, (float, int, np.floating, np.integer)) else v)
+    num = lambda v: float(v) if isinstance(v, (float, int, np.floating, np.integer)) else v
+    return {k: (None if v is None else [num(x) for x in v] if isinstance(v, (list, tuple, np.ndarray)) else num(v))
             for k, v in P.items()}
 
 
@@ -848,17 +924,23 @@ def run_train(a):
     P = fit_parameters(S, um.params(um.DEFAULTS), a.decay_sat)
     _log('decay: D0 %.1f MSH/day, decay_p %.3f, A_sat %s MSH' % (P['D0'], P['decay_p'], P['A_sat']), log)
     rows, b_year, b_lat = bins_table(feats, tracks, year0, a.bin_days)
-    P, fit = fit_cycles(rows, b_year, b_lat, P)
-    _log('cycles: rate_max %.2f /day (detected births), cycle_start %.2f, cycle_width %.2f yr; butterfly lat_start '
-         '%.1f deg, lat_tau %.1f yr, lat_sigma %.1f deg; pores %.1f /day at activity 0, %.1f at 1'
-         % (P['rate_max'], P['cycle_start'], P['cycle_width'], P['lat_start'], P['lat_tau'], P['lat_sigma'],
-            P['pore_rate_min'], P['pore_rate']), log)
+    P, fit = fit_cycles(rows, b_year, b_lat, P, cycle_amps=a.cycle_amps)
+    _log('cycles: rate_max %.2f /day (detected births), cycle_amp %s, cycle_start %.2f, cycle_width %.2f yr; butterfly '
+         'lat_start %.1f deg, lat_tau %.1f yr, lat_sigma %.1f deg; pores %.1f /day at activity 0, %.1f at 1'
+         % (P['rate_max'], P['cycle_amp'], P['cycle_start'], P['cycle_width'], P['lat_start'], P['lat_tau'],
+            P['lat_sigma'], P['pore_rate_min'], P['pore_rate']), log)
     P0 = dict(P)
 
     wins = windows(feats, a.n_windows, a.window_days)
     _log('%d windows of %d days for the calibrations' % (len(wins), a.window_days), log)
     P, S_win, loop = closed_loop(P, feats, wins, sizes, year0, a.workers, log, n_iter=a.n_iter)
     P, bg_rows = calibrate_background(P, feats, wins, sizes, year0, a.workers, log, a.bg_grid, a.speck_grid)
+    shape_rows = []
+    if a.elong_grid:                       # with the middle of the faculae grids (the shape hardly depends on them)
+        Pm = dict(P, k_fac=float(np.median(a.k_grid)), tau_fac=float(np.median(a.tau_grid)),
+                  spotless_rate=float(np.median(a.spotless_grid)), spotless_rate_min=0.0)
+        Pm, shape_rows = calibrate_shape(Pm, feats, wins, sizes, year0, a.workers, log, a.elong_grid, a.tilt_grid)
+        P = dict(P, **{k: Pm[k] for k in ('fac_elong', 'texture_elong', 'fac_tilt', 'fac_shear')})
     P, fac_rows = calibrate_faculae(P, feats, wins, sizes, year0, a.workers, log, a.k_grid, a.tau_grid, a.spotless_grid)
 
     model = dict(P=_jsonable(P), P_fit=_jsonable(P0), fit=fit, thresholds=THRESHOLDS, size=SIZE, start=a.start,
@@ -867,7 +949,8 @@ def run_train(a):
                  trained=time.strftime('%Y-%m-%d %H:%M:%S'))
     json.dump(model, open(os.path.join(out, 'model.json'), 'w'), indent=1)
     pickle.dump(dict(S=S, bins=rows, birth_year=b_year, birth_abslat=b_lat, S_windows=S_win, closed_loop=loop,
-                     background=bg_rows, faculae=fac_rows, model=model), open(os.path.join(out, 'statistics.pkl'), 'wb'))
+                     background=bg_rows, shape=shape_rows, faculae=fac_rows, model=model),
+                open(os.path.join(out, 'statistics.pkl'), 'wb'))
     with open(os.path.join(out, 'bins.csv'), 'w') as f:
         keys = list(rows[0])
         f.write(','.join(keys + ['model_rate', 'model_lat']) + '\n')
@@ -936,6 +1019,57 @@ def run_synth(a):
 
 
 # =============================================================================================
+# synth-decade: the whole decade at the days of the SDO masks
+# =============================================================================================
+_DEC = {}
+
+
+def _slim(f):
+    return dict(t=f['t'], date=f['date'], ff_sp=f['ff_sp'], ff_fc=f['ff_fc'], n_regions=len(f['regions']),
+                n_pores=len(f['pores']), shapes=f.get('shapes', np.zeros((0, 4))))
+
+
+def _decade_init(P, year0, t_min, t_max, seed):
+    _DEC.update(P=P, year0=year0, seed=seed, regs=um.generate_regions(P, um.SUN, t_min, t_max, year0=year0, seed=seed))
+
+
+def _decade_day(task):
+    t, date, n = task
+    P, year0, seed = _DEC['P'], _DEC['year0'], _DEC['seed']
+    B0, L0 = b0_l0(date)
+    s, f, _, _ = um.render(_DEC['regs'], t, n, dict(P, bg_level=um.scaled(P, 'bg_level', year0 + t / 365.25)), um.SUN,
+                           B0, L0, seed=seed)
+    return _slim(day_features(dict(date=date, t=t, spot=s, facula=f)))
+
+
+def run_synth_decade(a):
+    import multiprocessing as mp
+    model = json.load(open(os.path.join(a.out, 'model', 'model.json')))
+    P = um.params(model['P'])
+    folder = os.path.join(a.out, 'synthetic')
+    os.makedirs(folder, exist_ok=True)
+    log = os.path.join(folder, 'synth_decade.log')
+    days = read_days(a.maps or os.path.join(a.out, 'maps'), model['start'])
+    feats_all = pickle.load(open(os.path.join(a.out, 'model', 'features.pkl'), 'rb'))
+    tasks = [(d['t'], d['date'], mask_size(d['paths'][0])) for d in days]
+    t = [x[0] for x in tasks]
+    syn = []
+    for k in range(a.n_real):
+        t_run = time.time()
+        init = (P, model['year0'], min(t), max(t), 500 + k)
+        with mp.get_context('spawn').Pool(a.workers, _decade_init, init) as pool:
+            syn.append(list(pool.imap(_decade_day, tasks, chunksize=8)))
+        _log('realization %d: %d days in %.0f s, ff spot %.4f%%, plage %.2f%% (SDO %.4f%%, %.2f%%)'
+             % (k, len(tasks), time.time() - t_run, 100 * np.mean([f['ff_sp'] for f in syn[-1]]),
+                100 * np.mean([f['ff_fc'] for f in syn[-1]]),
+                100 * np.mean([feats_all[d['date']]['ff_sp'] for d in days]),
+                100 * np.mean([feats_all[d['date']]['ff_fc'] for d in days])), log)
+    pickle.dump(dict(sdo=[_slim(feats_all[d['date']]) for d in days], syn=syn, year0=model['year0']),
+                open(os.path.join(folder, 'decade.pkl'), 'wb'))
+    return 0
+
+
+# =============================================================================================
 # main
 # =============================================================================================
 def main(argv=None):
@@ -971,6 +1105,10 @@ def main(argv=None):
     t.add_argument('--k-grid', type=float, nargs='+', default=[10.0, 20.0, 40.0])
     t.add_argument('--tau-grid', type=float, nargs='+', default=[10.0, 20.0, 30.0])
     t.add_argument('--spotless-grid', type=float, nargs='+', default=[0.0, 1.0, 2.0])
+    t.add_argument('--cycle-amps', action='store_true', help='one amplitude per cycle (cycle_amp) in the cycle fit')
+    t.add_argument('--elong-grid', type=float, nargs='+', default=None,
+                   help='fac_elong grid of the shape calibration (default: none, round plage, no shear)')
+    t.add_argument('--tilt-grid', type=float, nargs='+', default=[0.0, 0.5, 1.0], help='fac_tilt grid')
     s = sub.add_parser('synth')
     s.add_argument('--out', required=True)
     s.add_argument('--maps', default=None)
@@ -979,8 +1117,14 @@ def main(argv=None):
     s.add_argument('--days', type=float, default=91.0)
     s.add_argument('--n-real', type=int, default=3)
     s.add_argument('--workers', type=int, default=6)
+    sd = sub.add_parser('synth-decade')
+    sd.add_argument('--out', required=True)
+    sd.add_argument('--maps', default=None)
+    sd.add_argument('--n-real', type=int, default=2)
+    sd.add_argument('--workers', type=int, default=6)
     a = p.parse_args(argv)
-    return {'maps': run_maps, 'maps-local': run_maps_local, 'train': run_train, 'synth': run_synth}[a.cmd](a)
+    return {'maps': run_maps, 'maps-local': run_maps_local, 'train': run_train, 'synth': run_synth,
+            'synth-decade': run_synth_decade}[a.cmd](a)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,4 @@
+# condor_submit_dag supergranulation_window_allq.dag : after supergranulation_window.dag (it uses its days/): SunSim
+# (maps; maps + dopplergram, as results_phys_h2) at the time of every HARPS-N exposure of 2021-05-01 to 2021-08-01, every
+# quality kept (settings_supergranulation_window_allq.sh), for supergranulation_window_psd.ipynb.
+JOB collect supergranulation_window_allq_collect.sub

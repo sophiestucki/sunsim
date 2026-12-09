@@ -313,10 +313,18 @@ def window_centre(jd_start, window):
 def run_day_window(a):
     """The day step with --window-mode start: every exposure takes the window of `window` s that starts at the 720 s
     continuum epoch at or before its middle (the window contains it), the identification at the start of the window
-    (its filling factors: the simulation of the exposure) and the one at its end (the continuum epoch window s later,
-    within 45 s). The 45 s frames of the window [start, start + window) are projected with the pixels that are quiet in
-    both identifications (a pixel active in one of the two maps is removed). Frames: frames45/<start>_<frame>.npz, with
-    epoch = the start of their window (collect averages the frames of every window, not by time)."""
+    (its filling factors: the simulation of the exposure) and the one at its end (the continuum epoch window s later).
+    The 45 s frames of the window [start, start + window) are projected with the pixels that are quiet in both
+    identifications (a pixel active in one of the two maps is removed). Frames: frames45/<window>_<frame>.npz, with
+    epoch = the window (collect averages the frames of every window, not by time).
+    Missing data (nothing left out if the data within --max-fallback s are there):
+      - an identification that is not there (no continuum with QUALITY 0 and its magnetogram, a download or an
+        identification that failed) is replaced by the closest one there, before or after;
+      - a 720 s slot without continuum: the window of the slot (720 s grid of the epochs there), with the closest
+        identifications;
+      - a window with fewer 45 s dopplergrams than window / 45 s takes the closest frames before or after it.
+    The window of every exposure (exp_window), the identifications used (exp_trec, exp_end) and the windows done
+    (windows.json: they keep their identifications when the day is started again) are saved."""
     from sunsim import observations as obs
     from sunsim import supergranulation as sg
 
@@ -326,6 +334,16 @@ def run_day_window(a):
     done_file = os.path.join(folder, 'done.json')
     if os.path.exists(done_file) and not a.dry_run:
         os.remove(done_file)
+    used_file = os.path.join(folder, 'windows.json')
+    used = json.load(open(used_file)) if os.path.exists(used_file) else {}
+    if not used:
+        # frames of a run without windows.json: their window was the slot of the start identification
+        for f in sorted(os.listdir(os.path.join(folder, 'frames45'))):
+            w = f.split('_')[0]
+            if f.endswith('.npz') and w not in used:
+                with np.load(os.path.join(folder, 'frames45', f)) as z:
+                    if 'epoch_end' in z.files:
+                        used[w] = [str(z['epoch']), str(z['epoch_end'])]
 
     h = obs.load_harpsn(a.harpsn, a.date, end=a.date, daily=False, quality=a.quality)
     if 'jd_start' not in h or 'rv_raw' not in h:
@@ -337,88 +355,106 @@ def run_day_window(a):
             json.dump({'date': a.date, 'n_exp': 0}, open(done_file, 'w'))
         return 0
 
-    # ---- windows: the continuum epoch at or before the middle of every exposure (start) and the one `window` s later
-    win = a.window / 86400
-    jd0, jd1 = h['jd'].min() - 2 * win, h['jd'].max() + 2 * win
+    # ---- the identifications there: a continuum epoch (QUALITY 0) and its magnetogram within 45 s
+    win, tol = a.window / 86400, a.max_fallback / 86400
+    jd0, jd1 = h['jd'].min() - 2 * win - tol, h['jd'].max() + 2 * win + tol
     rec = {k: sg.query_records(sg.SERIES[k][0], jd0, jd1) for k in sg.SERIES}
-    slots = rec['continuum']
-    sj = slots['jd'].values if len(slots) else np.array([])
+    cont, mag = rec['continuum'], rec['magnetogram']
+    sj = cont['jd'].values if len(cont) else np.array([])
+    km, dm = sg.closest(sj, mag['jd'].values if len(mag) else [])
+    cand = {}
+    for k in np.flatnonzero(dm <= sg.CADENCE_45S):
+        t = str(cont['T_REC'].values[k])
+        cand[t] = {'continuum': t, 'magnetogram': str(mag['T_REC'].values[km[k]]), 'jd': float(sj[k])}
+    _log('%d continuum epochs, %d with their magnetogram' % (len(sj), len(cand)))
 
-    def epoch_of(k):
-        km, _ = sg.closest(sj[k], rec['magnetogram']['jd'].values)
-        return {'continuum': slots['T_REC'].values[k], 'magnetogram': rec['magnetogram']['T_REC'].values[km[0]],
-                'jd': float(sj[k])}
+    # ---- the window (720 s slot) of every exposure: the continuum epoch at or before its middle, or in a gap the slot
+    # of the 720 s grid of the epoch before (after) it
+    slot_key = np.array([''] * n_exp, dtype=object)
+    slot_jd = np.full(n_exp, np.nan)
+    for i, m in enumerate(h['jd']):
+        if not len(sj):
+            continue
+        k = int(np.searchsorted(sj, m, side='right')) - 1
+        if k >= 0 and m - sj[k] < win:
+            slot_key[i], slot_jd[i] = str(cont['T_REC'].values[k]), sj[k]
+        else:
+            ref = sj[max(k, 0)]
+            s = ref + np.floor((m - ref) / win) * win
+            slot_key[i], slot_jd[i] = sg.t_rec_of_jd(s), s
+    slots = {}
+    for key, s in zip(slot_key, slot_jd):
+        if key:
+            slots[_key(key)] = float(s)
 
-    exp_trec = np.array([''] * n_exp, dtype=object)
-    exp_end = np.array([''] * n_exp, dtype=object)
-    exp_dt = np.full(n_exp, np.inf)
-    jd_window = np.full(n_exp, np.nan)
-    windows, epochs = {}, {}
-    if len(sj) and len(rec['magnetogram']):
-        for i, m in enumerate(h['jd']):
-            k = int(np.searchsorted(sj, m, side='right')) - 1
-            if k < 0 or (m - sj[k]) >= win:
-                continue                                 # no continuum epoch in the window before the exposure
-            ke, dte = sg.closest(sj[k] + win, sj)
-            if dte[0] > sg.CADENCE_45S:
-                continue                                 # no continuum epoch at the end of the window
-            ke = int(ke[0])
-            start, end = epoch_of(k), epoch_of(ke)
-            epochs[start['continuum']], epochs[end['continuum']] = start, end
-            windows[start['continuum']] = {'start': start['continuum'], 'end': end['continuum'], 'jd': start['jd']}
-            exp_trec[i], exp_end[i] = start['continuum'], end['continuum']
-            exp_dt[i], jd_window[i] = (m - sj[k]) * 86400, sj[k]
-    _log('%d exposures in %d windows of %.0f s (%d identifications)'
-         % (np.isfinite(exp_dt).sum(), len(windows), a.window, len(epochs)))
-
-    # ---- the 45 s frames of every window
-    frames = {w: [] for w in windows}
-    if windows:
-        js = np.array([w['jd'] for w in windows.values()])
-        r45 = sg.query_records(sg.SERIES_45S[0], js.min() - win, js.max() + 2 * win)
-        for w, info in windows.items():
-            c = window_centre(info['jd'], a.window)
-            sel = np.abs(r45['jd'].values - c) * 86400 <= a.window / 2
-            frames[w] = list(r45['T_REC'].values[sel])
+    # ---- the 45 s frames of every window: those of [start, start + window), completed with the closest ones before or
+    # after it (within max_fallback) if some are missing
+    n_nominal = int(round(a.window / sg.CADENCE_45S))
+    frames, n_extended = {w: [] for w in slots}, 0
+    if slots:
+        js = np.array(list(slots.values()))
+        r45 = sg.query_records(sg.SERIES_45S[0], js.min() - tol, js.max() + win + tol)
+        j45, t45 = r45['jd'].values, r45['T_REC'].values.astype(str)
+        for w, s in slots.items():
+            dist = np.abs(j45 - window_centre(s, a.window)) * 86400
+            sel = np.flatnonzero(dist <= a.window / 2)
+            if len(sel) < n_nominal:
+                out = np.flatnonzero((dist > a.window / 2) & (dist <= a.window / 2 + a.max_fallback))
+                out = out[np.argsort(dist[out])][:n_nominal - len(sel)]
+                n_extended += len(out) > 0
+                sel = np.concatenate([sel, out])
+            frames[w] = list(t45[np.sort(sel)])
     n_frames = sum(len(f) for f in frames.values())
 
     def frame_path(w, t):
-        return os.path.join(folder, 'frames45', '%s_%s.npz' % (_key(w), _key(t)))
+        return os.path.join(folder, 'frames45', '%s_%s.npz' % (w, _key(t)))
 
-    def window_done(w):
-        return (os.path.exists(os.path.join(folder, 'epochs', _key(w) + '.npz'))
+    def epoch_file(t):
+        return os.path.join(folder, 'epochs', _key(t) + '.npz')
+
+    def assign(bad):
+        """The identifications of every window: those it was done with, else the closest ones there (not in bad) to
+        its start and its end, within max_fallback."""
+        avail = sorted((c for t, c in cand.items() if t not in bad), key=lambda c: c['jd'])
+        aj = np.array([c['jd'] for c in avail])
+
+        def nearest(jd, later=False):
+            """the closest identification there; equally far: the earlier one (later: the later one)"""
+            if not len(aj):
+                return None
+            d = np.abs(aj - jd)
+            j = len(d) - 1 - int(np.argmin(d[::-1])) if later else int(np.argmin(d))
+            return avail[j]['continuum'] if d[j] <= tol else None
+
+        out = {}
+        for w, s in slots.items():
+            if (w in used and all(t in cand and os.path.exists(epoch_file(t)) for t in used[w])):
+                out[w] = {'start': used[w][0], 'end': used[w][1], 'jd': s}
+                continue
+            t0, t1 = nearest(s), nearest(s + win, later=True)
+            if t0 is not None and t1 is not None:
+                out[w] = {'start': t0, 'end': t1, 'jd': s}
+        return out
+
+    def window_done(w, windows):
+        return (w in used and used[w] == [windows[w]['start'], windows[w]['end']]
+                and os.path.exists(epoch_file(windows[w]['start']))
                 and all(os.path.exists(frame_path(w, t)) for t in frames[w]))
 
-    todo = sorted((w for w in windows if not window_done(w)), key=lambda w: windows[w]['jd'])
-    if a.limit:
-        todo = todo[:a.limit]
-    need = sorted({windows[w][s] for w in todo for s in ('start', 'end')}, key=lambda t: epochs[t]['jd'])
-    n_todo_f = sum(len([t for t in frames[w] if not os.path.exists(frame_path(w, t))]) for w in todo)
-    _log('to do: %d of %d windows, %d identifications (~%.1f GB), %d of %d frames of 45 s (~%.1f GB); all deleted '
-         'after processing' % (len(todo), len(windows), len(need), 0.035 * len(need), n_todo_f, n_frames,
-                               0.018 * n_todo_f))
-
-    if not a.dry_run:
-        jpl = obs.sun_barycentric_rv(h['jd'])
-        np.savez(os.path.join(folder, 'exposures.npz'), **{k: h[k] for k in HARPSN_KEYS if k in h},
-                 v_sun=jpl['v'], lt=jpl['lt'], rr=jpl['rr'], exp_trec=exp_trec.astype(str), exp_dt=exp_dt,
-                 exp_end=exp_end.astype(str), jd_window=jd_window, epochs=json.dumps(sorted(epochs.values(),
-                                                                                         key=lambda e: e['jd'])))
-    if a.dry_run:
-        return 0
-
     thresholds = dict(noise_th=a.noise_th, B_th=a.B_th, I_th=a.I_th, A_th=a.A_th, mu_area=a.mu_area, faculae=a.faculae)
-    fits_dir = tempfile.mkdtemp(prefix='hmi_', dir=a.tmp)
-    failed = 0
     fetch45 = lambda t: sg.fetch_record(sg.SERIES_45S[0], t, sg.SERIES_45S[1], fits_dir)
-    contexts, left = {}, list(todo)
-    try:
+
+    def process(todo, windows):
+        """The identifications of the windows todo and their frames. Returns the identifications that failed and the
+        number of frames that failed."""
+        need = sorted({windows[w][s] for w in todo for s in ('start', 'end')}, key=lambda t: cand[t]['jd'])
+        bad_ep, bad_fr = set(), 0
+        contexts, left = {}, list(todo)
         t0 = time.time()
-        for k, (t_ep, files) in enumerate(sg.prefetch(need, lambda t: sg.fetch_epoch(epochs[t], fits_dir), workers=1,
+        for k, (t_ep, files) in enumerate(sg.prefetch(need, lambda t: sg.fetch_epoch(cand[t], fits_dir), workers=1,
                                                       ahead=1), 1):
-            e = epochs[t_ep]
+            e = cand[t_ep]
             if isinstance(files, Exception):
-                failed += 1
                 _log('[%d/%d] %s: download failed (%s)' % (k, len(need), t_ep, str(files)[:150]))
                 contexts[t_ep] = None
             else:
@@ -428,71 +464,131 @@ def run_day_window(a):
                     info = {key: float(r[key]) for key in ('ff_sp_disc', 'ff_fc_disc', 'ff_nt_disc', 'n_spots',
                                                            'n_plages')}
                     info.update({key: e[key] for key in ('continuum', 'magnetogram', 'jd')})
-                    np.savez(os.path.join(folder, 'epochs', _key(t_ep) + '.npz'), ff_sp=r['ff_sp'], ff_fc=r['ff_fc'],
-                             info=json.dumps(info))
+                    np.savez(epoch_file(t_ep), ff_sp=r['ff_sp'], ff_fc=r['ff_fc'], info=json.dumps(info))
                     contexts[t_ep] = {key: r['context'][key] for key in ('lo', 'hi', 'size', 'quiet', 'weight', 'crpix')}
                     del r
                 except Exception as err:
-                    failed += 1
                     _log('[%d/%d] %s: not processed (%s)' % (k, len(need), t_ep, str(err)[:150]))
                     contexts[t_ep] = None
                 finally:
                     for p, _ in files.values():
                         if os.path.exists(p):
                             os.remove(p)
+            if contexts[t_ep] is None:
+                bad_ep.add(t_ep)
 
             # ---- the windows whose two identifications are there: their frames with the pixels quiet in both
             for w in [w for w in left if windows[w]['start'] in contexts and windows[w]['end'] in contexts]:
                 left.remove(w)
                 c0, c1 = contexts[windows[w]['start']], contexts[windows[w]['end']]
-                todo_f = [t for t in frames[w] if not os.path.exists(frame_path(w, t))]
                 if c0 is None or c1 is None:
-                    failed += 1
-                    _log('window %s: an identification is missing, %d frames not done' % (w, len(todo_f)))
-                    continue
+                    continue                             # assigned again with the identifications there
                 if c0['quiet'].shape != c1['quiet'].shape or (c0['lo'], c0['hi']) != (c1['lo'], c1['hi']):
-                    failed += 1
-                    _log('window %s: the two identifications have other disc squares, not done' % w)
-                    continue
-                ctx = dict(c0, quiet=c0['quiet'] & c1['quiet'])
+                    _log('window %s: the two identifications have other disc squares, the quiet pixels of the start' % w)
+                    ctx = c0
+                else:
+                    ctx = dict(c0, quiet=c0['quiet'] & c1['quiet'])
+                if used.get(w) != [windows[w]['start'], windows[w]['end']]:
+                    for t in frames[w]:                  # frames of other identifications (an earlier run)
+                        if os.path.exists(frame_path(w, t)):
+                            os.remove(frame_path(w, t))
+                todo_f = [t for t in frames[w] if not os.path.exists(frame_path(w, t))]
+                ok = True
                 for t_rec, f45 in sg.prefetch(todo_f, fetch45, workers=a.workers, ahead=a.workers):
                     if isinstance(f45, Exception):
-                        failed += 1
+                        bad_fr, ok = bad_fr + 1, False
                         _log('%s: download failed (%s)' % (t_rec, str(f45)[:150]))
                         continue
                     try:
                         fr = sg.frame_cell_sums(f45, ctx, n_rings=a.n_rings, mu_min=a.mu_min)
                         np.savez(frame_path(w, t_rec), swv=fr['swv'].astype(np.float32),
                                  sw=fr['sw'].astype(np.float32), swg=fr['swg'].astype(np.float32), t_rec=t_rec,
-                                 epoch=w, epoch_end=windows[w]['end'],
+                                 epoch=w, epoch_start=windows[w]['start'], epoch_end=windows[w]['end'],
                                  info=json.dumps({key: float(fr[key]) for key in FRAME_INFO}))
                         del fr
                     except Exception as err:
-                        failed += 1
+                        bad_fr, ok = bad_fr + 1, False
                         _log('%s: not processed (%s)' % (t_rec, str(err)[:150]))
                     finally:
                         if os.path.exists(f45[0]):
                             os.remove(f45[0])
                 del ctx
-                el = time.time() - t0
-                _log('window %s (%d frames), %.0f s, %d windows left' % (w, len(todo_f), el, len(left)))
+                used[w] = [windows[w]['start'], windows[w]['end']]
+                json.dump(used, open(used_file, 'w'), indent=0)
+                _log('window %s (%d frames%s), %.0f s, %d windows left'
+                     % (w, len(todo_f), '' if ok else ', some failed', time.time() - t0, len(left)))
             # the identifications no window left needs
             still = {windows[w][s] for w in left for s in ('start', 'end')}
             for t in [t for t in contexts if t not in still]:
                 contexts.pop(t)
+        return bad_ep, bad_fr
+
+    # ---- the windows, then again with the identifications that failed replaced by the closest ones
+    bad, failed_frames = set(), 0
+    fits_dir = None if a.dry_run else tempfile.mkdtemp(prefix='hmi_', dir=a.tmp)
+    try:
+        for attempt in range(a.fallback_rounds + 1):
+            windows = assign(bad)
+            todo = sorted((w for w in windows if not window_done(w, windows)), key=lambda w: windows[w]['jd'])
+            if a.limit:
+                todo = todo[:a.limit]
+            n_todo_f = sum(len(frames[w]) for w in todo)
+            n_id = len({windows[w][s] for w in todo for s in ('start', 'end')})
+            _log('%s%d of %d windows to do (%d of the %d slots without identifications within %.0f s), %d '
+                 'identifications (~%.1f GB), ~%d frames of 45 s (~%.1f GB); all deleted after processing'
+                 % ('again: ' if attempt else '', len(todo), len(windows), len(slots) - len(windows), len(slots),
+                    a.max_fallback, n_id, 0.035 * n_id, n_todo_f, 0.018 * n_todo_f))
+            if a.dry_run or not todo:
+                break
+            new_bad, nf = process(todo, windows)
+            failed_frames += nf
+            if not new_bad:
+                break
+            bad |= new_bad
+            _log('%d identifications failed (%s): their windows take the closest ones there'
+                 % (len(new_bad), ', '.join(sorted(new_bad))))
     finally:
-        shutil.rmtree(fits_dir, ignore_errors=True)
+        if fits_dir:
+            shutil.rmtree(fits_dir, ignore_errors=True)
+
+    # ---- the exposures: their window and its identifications
+    exp_window = np.array([_key(k) if k else '' for k in slot_key], dtype=object)
+    exp_trec = np.array([''] * n_exp, dtype=object)
+    exp_end = np.array([''] * n_exp, dtype=object)
+    exp_dt = np.full(n_exp, np.inf)
+    for i, w in enumerate(exp_window):
+        if w in windows:
+            exp_trec[i], exp_end[i] = windows[w]['start'], windows[w]['end']
+            exp_dt[i] = (h['jd'][i] - cand[exp_trec[i]]['jd']) * 86400
+    nominal = np.array([bool(w) and w in windows and _key(windows[w]['start']) == w for w in exp_window])
+    n_win = np.isfinite(exp_dt).sum()
+    _log('%d of %d exposures with a window: %d with the identification of their slot, %d with the closest one; %d '
+         'windows with frames from outside them' % (n_win, n_exp, nominal.sum(), n_win - nominal.sum(), n_extended))
+    if a.dry_run:
+        return 0
+
+    jpl = obs.sun_barycentric_rv(h['jd'])
+    ep_used = sorted({t for w in windows.values() for t in (w['start'], w['end'])}, key=lambda t: cand[t]['jd'])
+    np.savez(os.path.join(folder, 'exposures.npz'), **{k: h[k] for k in HARPSN_KEYS if k in h},
+             v_sun=jpl['v'], lt=jpl['lt'], rr=jpl['rr'], exp_trec=exp_trec.astype(str), exp_dt=exp_dt,
+             exp_end=exp_end.astype(str), exp_window=exp_window.astype(str), jd_window=slot_jd,
+             epochs=json.dumps([cand[t] for t in ep_used]))
 
     n_ep = len([f for f in os.listdir(os.path.join(folder, 'epochs')) if f.endswith('.npz')])
     n_fr = len([f for f in os.listdir(os.path.join(folder, 'frames45')) if f.endswith('.npz')])
+    left = [w for w in windows if not window_done(w, windows)]
+    failed = len(left) + failed_frames
     if not a.limit:
-        json.dump({'date': a.date, 'n_exp': n_exp, 'n_epochs': len(epochs), 'epochs_done': n_ep,
-                   'n_windows': len(windows), 'n_frames': n_frames, 'frames_done': n_fr, 'failed': failed,
-                   'window': a.window, 'window_mode': 'start', 'mu_min': a.mu_min,
+        json.dump({'date': a.date, 'n_exp': n_exp, 'exposures_with_window': int(n_win),
+                   'exposures_closest_identification': int(n_win - nominal.sum()), 'n_slots': len(slots),
+                   'n_windows': len(windows), 'windows_not_done': len(left), 'windows_extended_frames': n_extended,
+                   'identifications_failed': sorted(bad), 'epochs_done': n_ep, 'n_frames': n_frames,
+                   'frames_done': n_fr, 'frames_failed': failed_frames, 'failed': failed, 'window': a.window,
+                   'window_mode': 'start', 'max_fallback': a.max_fallback, 'mu_min': a.mu_min,
                    'network_velocity': a.network_velocity, 'rotation': 'fitted per day (collect)',
                    'n_rings': a.n_rings, 'size': a.size, 'thresholds': thresholds}, open(done_file, 'w'), indent=1)
-    _log('%s done: %d / %d identifications, %d / %d frames, %d failed'
-         % (a.date, n_ep, len(epochs), n_fr, n_frames, failed))
+    _log('%s done: %d windows of %d not done, %d / %d frames, %d frames failed'
+         % (a.date, len(left), len(windows), n_fr, n_frames, failed_frames))
     return 1 if failed else 0
 
 
@@ -620,6 +716,8 @@ def run_collect(a):
         qf = exposure_quality(ex, a.harpsn)
         ex.update(qf)
         keep = qf['data_quality'] == 1
+        if getattr(a, 'all_exposures', False):
+            keep = np.ones(len(keep), bool)          # the flags only in the tables, every exposure kept
         if getattr(a, 'min_obs_quality', None) is not None:
             keep &= qf['obs_quality'] >= a.min_obs_quality
         _log('quality: %d of %d exposures left out (data_quality != 1: %d, not in the release: %d, obs_quality < %s: %d)'
@@ -671,7 +769,7 @@ def run_collect(a):
                 # pixels), selected by their epoch, not by time
                 v_exp[m], sw_exp[m], n45[m], ok45[m] = window_average_by_epoch(
                     np.array([i.get('epoch', '') for i in info]), sg.remove_rotation(swv, swg, alphas), sw,
-                    [_key(t) for t in ex['exp_trec'][m]], window, a.min_fill)
+                    [_key(t) for t in ex['exp_window' if 'exp_window' in ex else 'exp_trec'][m]], window, a.min_fill)
             else:
                 v_exp[m], sw_exp[m], n45[m], ok45[m] = sg.window_average(jd45, sg.remove_rotation(swv, swg, alphas),
                                                                          sw, ex['jd'][m], window=window,
@@ -762,6 +860,7 @@ def run_collect(a):
     ob['contrast'] = relative_ppm(ob['contrast'])
 
     table = pd.DataFrame({'day': ex['day'], 'jd_utc': ex['jd'], 't': t, 'sdo_t_rec': ex['exp_trec'], 'dt_sdo_s': ex['exp_dt'],
+                          'sdo_window': ex.get('exp_window', ex['exp_trec']),
                           'n_frames': n45, 'obs_vr': ex['obs_vr'], 'v_disc_mean': v_disc, 'rv_raw': ex['rv_raw'], 'v_sun_jpl': ex['v_sun'],
                           'berv_bary_to_helio': ex['berv_bary_to_helio'], 'rv_diff_extinction': ex['rv_diff_extinction'],
                           'rv_release': ex['rv_release']})
@@ -1056,6 +1155,11 @@ def main(argv=None):
                         'quiet pixels of the closest epoch; start: the window of the 720 s epoch at or before the middle '
                         'of the exposure (identification of the simulation) to the epoch window s later, the frames '
                         'projected with the pixels quiet in both identifications (run_day_window)')
+    d.add_argument('--max-fallback', type=float, default=3600.0,
+                   help='[s] --window-mode start: a missing identification is replaced by the closest one there and '
+                        'missing 45 s frames by the closest ones outside the window, within this time')
+    d.add_argument('--fallback-rounds', type=int, default=3,
+                   help='--window-mode start: times the windows of failed identifications are assigned again')
     d.add_argument('--mu-min', type=float, default=0.1, help='only the pixels with mu > this are projected')
     d.add_argument('--workers', type=int, default=1, help='downloads at the same time')
     d.add_argument('--tmp', default=None, help='folder of the FITS files (deleted after every epoch / frame)')
@@ -1099,12 +1203,17 @@ def main(argv=None):
                    help='with --harpsn: only the exposures with obs_quality >= this (e.g. 0.99)')
     c.add_argument('--min-day-exp', type=int, default=0,
                    help='with --harpsn: then also the days with fewer exposures left than this (e.g. 50)')
+    c.add_argument('--all-exposures', action='store_true',
+                   help='with --harpsn: every exposure kept, whatever its data_quality / obs_quality (the flags only '
+                        'in exposures.csv); not with --min-obs-quality or --min-day-exp')
     c.add_argument('--results', default='results', help='folder of the results, in --out (default results)')
     c.add_argument('--no-figures', dest='figures', action='store_false', help='only the tables')
     c.add_argument('--save-cells', action='store_true',
                    help='also the velocity of every cell of every exposure given to the simulations (cells.npz)')
 
     a = p.parse_args(argv)
+    if getattr(a, 'all_exposures', False) and (a.min_obs_quality is not None or a.min_day_exp):
+        p.error('--all-exposures: no --min-obs-quality or --min-day-exp')
     if a.step == 'day':
         if a.window_mode == 'start':
             if a.margin_px or a.move_masks:

@@ -5,16 +5,18 @@ model of active regions fitted on SDO masks (see uninformed_masks_model.ipynb).
 The model
 ---------
 * Active regions emerge as a Poisson process: a constant rate, or a rate that follows activity cycles (shape of
-  Hathaway, Wilson & Reichmann 1994, consecutive cycles overlap). Each region belongs to one cycle; its latitude is
-  drawn around the butterfly-diagram latitude of that cycle (exponential drift, Hathaway 2011), or, with probability
-  p_nest, next to a recent spotted region (nesting, Isik et al. 2018).
+  Hathaway, Wilson & Reichmann 1994, consecutive cycles overlap, each with its amplitude cycle_amp). Each region
+  belongs to one cycle; its latitude is drawn around the butterfly-diagram latitude of that cycle (exponential
+  drift, Hathaway 2011), or, with probability p_nest, next to a recent spotted region (nesting, Isik et al. 2018).
 * A region has a lognormal peak area, grows linearly for growth_days and decays linearly at D = D0 (A_peak/100)^p
   (A_peak capped at A_sat in D, if given: the large regions decay at a constant rate, as Gnevyshev-Waldmeier).
   Its spots are a circular leader and a few circular followers behind it; pores are one-day dots.
-* Plage is a flux density in units of the plage threshold: a gaussian per region (k_fac x peak area) that spreads by
-  surface diffusion (eta) and decays exponentially (tau_fac), plage-only regions, a background in the activity belts,
-  and two lognormal fields (static texture and daily specks) that break it into fragments. A pixel is plage where
-  density x mu^mu_power >= 1; patches below the plage/network area threshold of sunsim.sdo (A_th) are removed.
+* Plage is a flux density in units of the plage threshold: a gaussian per region (k_fac x peak area), elongated
+  east-west (fac_elong) and tilted (Joy's law, fac_tilt), that spreads by surface diffusion (eta), is sheared by the
+  differential rotation (fac_shear) and decays exponentially (tau_fac), plage-only regions, a background in the
+  activity belts, and two lognormal fields (static texture, elongated east-west by texture_elong, and daily specks)
+  that break it into fragments. A pixel is plage where density x mu^mu_power >= 1; patches below the plage/network
+  area threshold of sunsim.sdo (A_th) are removed.
 * Regions rotate differentially: omega(lat) = omega_eq (1 - shear sin^2 lat) [deg/day].
 
 Areas are in micro-hemispheres (MSH, 1e-6 of the visible hemisphere), so the parameters do not depend on the radius of
@@ -54,6 +56,8 @@ DEFAULTS = dict(
     cycle_period=11.0,     # years
     cycle_start=2008.96,   # decimal year of the start (minimum) of one cycle
     cycle_width=4.0,       # years, b of Hathaway et al. (1994) for an 11-year cycle (scaled with cycle_period)
+    cycle_amp=None,        # amplitude of every cycle relative to rate_max, [cycle from cycle_start, next one, ...]
+                           # (the last value for the later cycles, 1 for the earlier ones); None: all 1
     # --- latitudes ---
     lat_mean=None,         # deg, fixed |latitude| of emergence; None: butterfly (lat_start, lat_tau)
     lat_start=28.0,        # deg, |latitude| at the start of a cycle (Hathaway 2011)
@@ -84,10 +88,15 @@ DEFAULTS = dict(
     k_fac=20.0,            # facular flux per MSH of peak spot area [plage threshold x MSH]
     spotless_rate=0.0,     # plage-only regions / day (same area law, no spots)
     spotless_rate_min=None,  # plage-only regions / day at zero activity (as pore_rate_min)
-    sigma0_deg=2.0,        # deg, initial width of the facular flux
+    sigma0_deg=2.0,        # deg, initial width of the facular flux (in latitude)
+    fac_elong=1.0,         # initial east-west / north-south width of the facular flux (1: round)
+    fac_shear=0.0,         # fraction of the differential rotation that shears the facular flux (1: the star's)
+    fac_tilt=0.0,          # tilt of the long axis of the facular flux = fac_tilt x latitude (Joy's law ~0.5), the
+                           # west end towards the equator
     eta=250.0,             # km^2 / s, surface diffusion
     tau_fac=30.0,          # days, decay of the facular flux after the peak
     texture=1.0,           # amplitude of the static lognormal texture (0: smooth plage)
+    texture_elong=1.0,     # east-west / north-south correlation length of the texture (0.5 deg north-south)
     # --- background plage ---
     bg_level=0.22,         # background flux density in the belts [plage threshold]
     bg_lat=15.0,           # deg, latitude of the background belts
@@ -212,8 +221,18 @@ def _shape(x, b, c=0.71):
         return np.where(x > 0, x**3 / (np.exp(x**2 / b**2) - c), 0.0)
 
 
+def cycle_amplitude(k, P):
+    """Amplitude of cycle k (0: the cycle that starts at cycle_start) relative to rate_max (cycle_amp)."""
+    amp = P.get('cycle_amp')
+    if not amp:
+        return np.ones_like(np.asarray(k, dtype=float))
+    k = np.asarray(k, dtype=int)
+    return np.where(k < 0, 1.0, np.asarray(amp, float)[np.clip(k, 0, len(amp) - 1)])
+
+
 def _cycle_terms(year, P):
-    """Rate (relative to the maximum) and mean |latitude| of the current and the previous cycle at `year`."""
+    """Rate (relative to the maximum, times the amplitude of the cycle) and mean |latitude| of the current and the
+    previous cycle at `year`."""
     per = P['cycle_period']
     b = P['cycle_width'] * per / 11.0
     tt = np.linspace(0.01, 2 * per, 2000)
@@ -222,7 +241,8 @@ def _cycle_terms(year, P):
     out = []
     for kk in (k, k - 1):
         x = year - (P['cycle_start'] + kk * per)
-        out.append((float(_shape(x, b)) / peak, P['lat_start'] * np.exp(-x / P['lat_tau'])))
+        out.append((float(_shape(x, b)) / peak * float(cycle_amplitude(kk, P)),
+                    P['lat_start'] * np.exp(-x / P['lat_tau'])))
     return out
 
 
@@ -278,6 +298,27 @@ def flux_at(reg, t):
     if dt < reg['tg']:
         return reg['k'] * reg['A'] * dt / reg['tg']
     return reg['k'] * reg['A'] * np.exp(-(dt - reg['tg']) / reg['tau'])
+
+
+def facula_covariance(lat, age, P, star):
+    """Covariance (Cxx, Cxy, Cyy) [rad^2] of the facular flux of a region at `lat` [deg], `age` days after its
+    emergence, in the tangent plane (x to the increasing longitude = west, y north): initial widths fac_elong x
+    sigma0_deg along the long axis and sigma0_deg across it, the long axis tilted by fac_tilt x lat (west end towards
+    the equator), then isotropic diffusion eta and the shear of fac_shear x the differential rotation
+    (dx/dt = s y, s = cos(lat) d omega / d lat) together: C = M C0 M^T + 2 k [[t + s^2 t^3 / 3, s t^2 / 2],
+    [s t^2 / 2, t]], M = [[1, s t], [0, 1]]."""
+    a = (P['sigma0_deg'] * DEG)**2
+    b = a * P.get('fac_elong', 1.0)**2
+    k = P['eta'] * 86400 / star.radius_km**2                     # rad^2 / day
+    t = max(age, 0.0)
+    la = lat * DEG
+    th = -P.get('fac_tilt', 0.0) * la                            # north: west end (x > 0) to the south (y < 0)
+    c, sn = np.cos(th), np.sin(th)
+    xx, xy, yy = b * c**2 + a * sn**2, (b - a) * c * sn, b * sn**2 + a * c**2
+    s = P.get('fac_shear', 0.0) * np.cos(la) * (-2 * star.omega_eq * star.shear * np.sin(la) * np.cos(la)) * DEG
+    return (xx + 2 * s * t * xy + s**2 * t**2 * yy + 2 * k * (t + s**2 * t**3 / 3),
+            xy + s * t * yy + k * s * t**2,
+            yy + 2 * k * t)
 
 
 def generate_regions(P, star, t_start, t_end, year0=2015.0, spin_up=150.0, seed=1):
@@ -349,14 +390,15 @@ _FIELDS = {}
 
 
 def _field(key, shape_deg_step, smooth_deg, seed):
-    """Random field (zero mean, unit variance) on a latitude-longitude grid, cached."""
+    """Random field (zero mean, unit variance) on a latitude-longitude grid, cached; smooth_deg: gaussian smoothing [deg],
+    one value or (latitude, longitude)."""
     if key not in _FIELDS:
-        if len(_FIELDS) > 10:
+        if len(_FIELDS) > 3:                  # the speck fields are 26 MB each (a new one every day)
             _FIELDS.pop(next(iter(_FIELDS)))
         step = shape_deg_step
         rng = np.random.default_rng(seed)
         f = nd.gaussian_filter(rng.normal(size=(int(180 / step), int(360 / step))).astype(np.float32),
-                               smooth_deg / step, mode='wrap')
+                               np.asarray(smooth_deg) / step, mode='wrap')
         _FIELDS[key] = ((f - f.mean()) / f.std()).astype(np.float32), step
     return _FIELDS[key]
 
@@ -395,13 +437,22 @@ def render(regs, t, n, P, star, B0, L0, seed=1):
             continue
         F = flux_at(r, t)
         if F > 0:
-            sig = np.sqrt((P['sigma0_deg'] * DEG)**2 + 2 * P['eta'] * (t - r['t0']) * 86400 / star.radius_km**2)
-            peak = F * 1e-6 / sig**2
+            Cxx, Cxy, Cyy = facula_covariance(r['lat'], t - r['t0'], P, star)
+            det = Cxx * Cyy - Cxy**2
+            peak = F * 1e-6 / np.sqrt(det)
             if peak > 0.02:
                 cosd = V @ vc
-                near = cosd > np.cos(min(5 * sig, np.pi))
-                d2 = np.arccos(np.clip(cosd[near], -1, 1))**2
-                rho[near] += peak * np.exp(-d2 / (2 * sig**2))
+                lam = (Cxx + Cyy) / 2 + np.hypot((Cxx - Cyy) / 2, Cxy)        # largest eigenvalue
+                near = cosd > np.cos(min(5 * np.sqrt(lam), np.pi))
+                if Cxy == 0 and Cxx == Cyy:
+                    q = np.arccos(np.clip(cosd[near], -1, 1))**2 / Cxx
+                else:                                     # tangent plane: x to the increasing longitude, y north
+                    la, lo = r['lat'] * DEG, lon * DEG
+                    x = V[near] @ np.array([-np.sin(lo), np.cos(lo), 0], np.float32)
+                    y = V[near] @ np.array([-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)],
+                                           np.float32)
+                    q = (Cyy * x**2 - 2 * Cxy * x * y + Cxx * y**2) / det
+                rho[near] += peak * np.exp(-q / 2)
         A = area_at(r, t) if r['spots'] else 0.0
         if A <= 0:
             continue
@@ -418,7 +469,10 @@ def render(regs, t, n, P, star, B0, L0, seed=1):
         rho += (P['bg_level'] * (P['bg_floor'] + (1 - P['bg_floor']) * belt)).astype(np.float32)
     if P['texture'] > 0:
         s = P['texture']
-        rho *= np.exp(s * _sample(_field(('texture', seed), 0.25, 0.5, seed), lat, lon) - s**2 / 2)
+        te = P.get('texture_elong', 1.0)
+        field = (_field(('texture', seed), 0.25, 0.5, seed) if te == 1 else
+                 _field(('texture', seed, te), 0.25, (0.5, 0.5 * te), seed))
+        rho *= np.exp(s * _sample(field, lat, lon) - s**2 / 2)
     if P['speck_sigma'] > 0:
         s = P['speck_sigma']
         rho *= np.exp(s * _sample(_speck_field(t, P, seed), lat, lon) - s**2 / 2)
