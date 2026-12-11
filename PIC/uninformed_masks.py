@@ -57,6 +57,8 @@ DEFAULTS = dict(
     cycle_start=2008.96,   # decimal year of the start (minimum) of one cycle
     cycle_width=4.0,       # years, b of Hathaway et al. (1994) for an 11-year cycle (scaled with cycle_period)
     cycle_amp=None,        # amplitude of every cycle relative to rate_max, [cycle from cycle_start, next one, ...]
+    cycle_starts=None,     # decimal years of the starts of the cycles [cycle 0, 1, ...] (instead of cycle_start +
+                           # k cycle_period; cycle_period before and after the list)
                            # (the last value for the later cycles, 1 for the earlier ones); None: all 1
     # --- latitudes ---
     lat_mean=None,         # deg, fixed |latitude| of emergence; None: butterfly (lat_start, lat_tau)
@@ -64,8 +66,10 @@ DEFAULTS = dict(
     lat_tau=7.5,           # years, e-folding time of the drift towards the equator (Hathaway 2011: 90 months)
     lat_sigma=5.0,         # deg, spread around the mean |latitude|
     # --- sizes and evolution ---
-    logA_mean=np.log(30),  # ln MSH, lognormal peak area
+    logA_mean=np.log(30),  # ln MSH, lognormal peak area (at activity 1 if logA_mean_min is given)
     logA_sigma=1.0,
+    logA_mean_min=None,    # ln MSH at activity 0: logA_mean_min + (logA_mean - logA_mean_min) x activity (scaled)
+    logA_sigma_min=None,
     A_min=3.0,             # MSH, smaller regions are not drawn
     growth_days=2.0,       # linear growth to the peak
     D0=10.0,               # MSH / day, decay rate at A_peak = 100 MSH: D = D0 (A_peak / 100)^decay_p
@@ -230,6 +234,32 @@ def cycle_amplitude(k, P):
     return np.where(k < 0, 1.0, np.asarray(amp, float)[np.clip(k, 0, len(amp) - 1)])
 
 
+def cycle_index(year, P):
+    """Index k of the cycle at `year` (0: the cycle that starts at cycle_start, or at cycle_starts[0])."""
+    per, st = P['cycle_period'], P.get('cycle_starts')
+    if not st:
+        return np.floor((year - P['cycle_start']) / per)
+    k = int(np.searchsorted(st, year, side='right')) - 1
+    if k < 0:
+        return np.floor((year - st[0]) / per)
+    if k == len(st) - 1:
+        return k + np.floor((year - st[-1]) / per)
+    return float(k)
+
+
+def cycle_start_of(k, P):
+    """Decimal year of the start of cycle k."""
+    per, st = P['cycle_period'], P.get('cycle_starts')
+    if not st:
+        return P['cycle_start'] + k * per
+    k = int(k)
+    if k < 0:
+        return st[0] + k * per
+    if k >= len(st):
+        return st[-1] + (k - len(st) + 1) * per
+    return st[k]
+
+
 def _cycle_terms(year, P):
     """Rate (relative to the maximum, times the amplitude of the cycle) and mean |latitude| of the current and the
     previous cycle at `year`."""
@@ -237,10 +267,10 @@ def _cycle_terms(year, P):
     b = P['cycle_width'] * per / 11.0
     tt = np.linspace(0.01, 2 * per, 2000)
     peak = np.max(_shape(tt, b))
-    k = np.floor((year - P['cycle_start']) / per)
+    k = cycle_index(year, P)
     out = []
     for kk in (k, k - 1):
-        x = year - (P['cycle_start'] + kk * per)
+        x = year - cycle_start_of(kk, P)
         out.append((float(_shape(x, b)) / peak * float(cycle_amplitude(kk, P)),
                     P['lat_start'] * np.exp(-x / P['lat_tau'])))
     return out
@@ -337,10 +367,11 @@ def generate_regions(P, star, t_start, t_end, year0=2015.0, spin_up=150.0, seed=
             if P['lat_mean'] is not None:
                 terms = [(r, P['lat_mean']) for r, _ in terms]
         spotless = scaled(P, 'spotless_rate', yr)
+        lA_mean, lA_sigma = scaled(P, 'logA_mean', yr), scaled(P, 'logA_sigma', yr)
         for cyc, (rate, lat_mean) in enumerate(terms):
             for kind, r in (('spots', rate), ('plage', spotless * (rate / max(sum(x for x, _ in terms), 1e-9)))):
                 for _ in range(rng.poisson(r)):
-                    A = np.exp(rng.normal(P['logA_mean'], P['logA_sigma']))
+                    A = np.exp(rng.normal(lA_mean, lA_sigma))
                     if A < P['A_min']:
                         continue
                     t0 = day + rng.uniform()

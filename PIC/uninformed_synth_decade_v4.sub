@@ -1,0 +1,19 @@
+# Condor submit file, step 3 of uninformed_decade_v4.dag: the whole decade, N_REAL_DECADE realizations
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/uninformed_synth_decade_v4.sh
+
+# $1 = workers
+Arguments = "16"
+
+RequestCpus   = 16
+RequestMemory = 32GB
+RequestDisk   = 2GB
+
+Log    = logs/uninformed_synth_decade_v4.log
+Output = logs/uninformed_synth_decade_v4.out
+Error  = logs/uninformed_synth_decade_v4.err
+
+stream_output = True
+stream_error  = True
+
+Queue

@@ -1,0 +1,12 @@
+# condor_submit_dag uninformed_decade_v4.dag : uninformed_decade_v3.dag with the peak areas of the regions against the
+# activity (--size-activity, settings_uninformed_v4.sh), everything in ${BASE}/uninformed_decade_v4:
+#   1. the training (uninformed_train_v4.sub)
+#   2. 3 months of synthetic masks at the solar minimum and maximum (uninformed_synth_v4.sub)
+#   3. the whole decade at the days of the SDO masks (uninformed_synth_decade_v4.sub)
+#   4. the days of the SOHO/MDI-Debrecen catalogue 1996-2010 (uninformed_debrecen_v4.sub; needs
+#      ${BASE}/debrecen_SDD/sdd_daily.pkl)
+JOB train     uninformed_train_v4.sub
+JOB synth     uninformed_synth_v4.sub
+JOB decade    uninformed_synth_decade_v4.sub
+JOB debrecen  uninformed_debrecen_v4.sub
+PARENT train CHILD synth decade debrecen

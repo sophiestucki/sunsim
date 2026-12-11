@@ -1,0 +1,24 @@
+# Condor submit file, step 1 of pspt_cak.dag: one job per day of pspt_cak_days.txt (downloads from LASP and JSOC: internet needed)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/pspt_cak_day.sh
+
+# $1 = OMP_NUM_THREADS, $2 = day
+Arguments = "2 $(day)"
+
+# at most this many days at the same time (JSOC serves a limited bandwidth: do not open too many connections)
+max_materialize = 8
+RequestCpus   = 2
+RequestMemory = 8GB
+RequestDisk   = 2GB
+
+# a day that failed (download, time limit) is started again: what is done is skipped
+max_retries = 2
+
+Log    = logs/pspt_day_$(day).log
+Output = logs/pspt_day_$(day).out
+Error  = logs/pspt_day_$(day).err
+
+stream_output = True
+stream_error  = True
+
+Queue day from pspt_cak_days.txt

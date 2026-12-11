@@ -511,11 +511,12 @@ def statistics(feats, tracks, seed=1):
     S['rate'] = len(births) / max(S['duration'], 1.0) / VISIBLE                  # regions / day over the whole Sun
     born = {id(tr) for tr in births}
 
-    peaks, decays, growth, lifetimes = [], [], [], []
+    peaks, peak_t, decays, growth, lifetimes = [], [], [], [], []
     for tr in tracks:
         k = np.argmax(tr['area'])
         if abs(tr['lonrel'][k]) < 60:
             peaks.append(tr['area'][k])
+            peak_t.append(tr['t'][k])
         # decay: points after the peak far from the limb (near mu = MU_MIN the cut of the disc mimics a decay)
         after = (np.arange(len(tr['t'])) >= k) & (np.abs(tr['lonrel']) < 60)
         if after.sum() >= 3 and abs(tr['lonrel'][k]) < 60:
@@ -526,6 +527,7 @@ def statistics(feats, tracks, seed=1):
         if id(tr) in born and tr['t'][-1] < t1 - 0.5 and tr['lonrel'][-1] < 60:
             lifetimes.append((tr['area'].max(), tr['t'][-1] - tr['t'][0] + 1))
     S['peak_area'] = np.array(peaks)
+    S['peak_t'] = np.array(peak_t)
     S['decay'] = np.array(decays).reshape(-1, 2)
     S['growth_days'] = np.array(growth)
     S['lifetime'] = np.array(lifetimes).reshape(-1, 2)
@@ -652,6 +654,26 @@ def fit_parameters(S, P, A_sat=None):
     if len(A_r) > 5:
         P['follower_scale'] = float(np.sum(A_r) / max(np.sum(N_r - 1), 1))
     return P
+
+
+def fit_size_activity(S, P, year0, A_fit=10.0):
+    """Peak areas against the activity of the cycles at the peak (uninformed_masks.activity): straight lines of the
+    mean of ln A and of the variance of ln A around it against the activity, at activity 0 (logA_mean_min,
+    logA_sigma_min) and 1 (logA_mean, logA_sigma). Regions are larger, and their sizes more spread, when the Sun is more
+    active. The slopes are those of the peaks above A_fit [MSH] (the regions near the detection limit are not counted
+    in the same way at all activities); the levels are those of all the peaks at their mean activity."""
+    act = np.array([um.activity(year0 + t / 365.25, P) for t in S['peak_t']])
+    lp = np.log(S['peak_area'])
+    big = S['peak_area'] > A_fit
+    b = np.polyfit(act[big], lp[big], 1)[0]
+    a = lp.mean() - b * act.mean()
+    res_big = lp[big] - np.polyval(np.polyfit(act[big], lp[big], 1), act[big])
+    v1 = np.polyfit(act[big], res_big**2, 1)[0]
+    v0 = lp.var() - v1 * act.mean()
+    P = dict(P, logA_mean_min=float(a), logA_mean=float(a + b),
+             logA_sigma_min=float(np.sqrt(max(v0, 0.05))), logA_sigma=float(np.sqrt(max(v0 + v1, 0.05))))
+    return P, dict(act_range=[float(act.min()), float(act.max())], n=int(len(lp)), n_fit=int(big.sum()),
+                   A_fit=A_fit)
 
 
 def fit_cycles(rows, birth_year, birth_abslat, P, cycle_amps=False):
@@ -862,10 +884,12 @@ def calibrate_shape(P, feats, wins, sizes, year0, workers, log, elong_grid, tilt
     return dict(P, fac_elong=float(best[0]), texture_elong=float(best[0]), fac_tilt=float(best[1]), fac_shear=1.0), rows
 
 
-def calibrate_faculae(P, feats, wins, sizes, year0, workers, log, k_grid, tau_grid, rate_grid, every=4, seeds=(1, 2)):
+def calibrate_faculae(P, feats, wins, sizes, year0, workers, log, k_grid, tau_grid, rate_grid, every=4, seeds=(1, 2),
+                      ff_weight=1.0):
     """Faculae (9 of the notebook): k_fac, tau_fac and spotless_rate (plage-only regions at activity 1, scaled with
     the activity: spotless_rate_min = 0) on the mean plage filling factor of every window, the share of the plage in
-    patches without spots and the plage profile around the regions."""
+    patches without spots and the plage profile around the regions; cost = ff_weight x mean (log ff / ff SDO)^2 +
+    (share - share SDO)^2 + PROF_W x mean (profile - profile SDO)^2."""
     subs = [w[::every] for w in wins]
     ff_t = np.array([np.mean([feats[i]['ff_fc'] for i in w]) for w in subs])
     allt = [feats[i] for w in subs for i in w]
@@ -883,7 +907,7 @@ def calibrate_faculae(P, feats, wins, sizes, year0, workers, log, k_grid, tau_gr
         ff = np.array([np.mean([f['ff_fc'] for f in fe if f['t'] in tw]) for tw in t_win])
         sh = spotless_share(fe)
         dp = float(np.nanmean((region_profiles(fe) - pr_t)**2))
-        c = float(np.mean(np.log(ff / ff_t)**2) + (sh - sh_t)**2 + PROF_W * dp)
+        c = float(ff_weight * np.mean(np.log(ff / ff_t)**2) + (sh - sh_t)**2 + PROF_W * dp)
         rows.append(dict(k_fac=k, tau_fac=tau, spotless_rate=r, ff_plage=ff.tolist(), ff_target=ff_t.tolist(),
                          spotless_share=sh, spotless_target=sh_t, profile_rms=np.sqrt(dp), cost=c))
         _log('  k_fac %4.0f tau_fac %3.0f d spotless_rate %.1f /day -> ff_plage %.2f%% (SDO %.2f%%), spotless share '
@@ -929,6 +953,11 @@ def run_train(a):
          'lat_start %.1f deg, lat_tau %.1f yr, lat_sigma %.1f deg; pores %.1f /day at activity 0, %.1f at 1'
          % (P['rate_max'], P['cycle_amp'], P['cycle_start'], P['cycle_width'], P['lat_start'], P['lat_tau'],
             P['lat_sigma'], P['pore_rate_min'], P['pore_rate']), log)
+    if a.size_activity:
+        P, fit['size'] = fit_size_activity(S, P, year0)
+        _log('sizes: ln A %.2f +- %.2f at activity 0, %.2f +- %.2f at 1 (%d peaks, activity %.2f-%.2f)'
+             % (P['logA_mean_min'], P['logA_sigma_min'], P['logA_mean'], P['logA_sigma'], fit['size']['n'],
+                *fit['size']['act_range']), log)
     P0 = dict(P)
 
     wins = windows(feats, a.n_windows, a.window_days)
@@ -941,7 +970,8 @@ def run_train(a):
                   spotless_rate=float(np.median(a.spotless_grid)), spotless_rate_min=0.0)
         Pm, shape_rows = calibrate_shape(Pm, feats, wins, sizes, year0, a.workers, log, a.elong_grid, a.tilt_grid)
         P = dict(P, **{k: Pm[k] for k in ('fac_elong', 'texture_elong', 'fac_tilt', 'fac_shear')})
-    P, fac_rows = calibrate_faculae(P, feats, wins, sizes, year0, a.workers, log, a.k_grid, a.tau_grid, a.spotless_grid)
+    P, fac_rows = calibrate_faculae(P, feats, wins, sizes, year0, a.workers, log, a.k_grid, a.tau_grid, a.spotless_grid,
+                                    ff_weight=a.ff_weight)
 
     model = dict(P=_jsonable(P), P_fit=_jsonable(P0), fit=fit, thresholds=THRESHOLDS, size=SIZE, start=a.start,
                  year0=year0, days=len(days), first=days[0]['date'][:10], last=days[-1]['date'][:10],
@@ -1024,9 +1054,16 @@ def run_synth(a):
 _DEC = {}
 
 
+REGION_KEYS = ('area', 'lat', 'lon', 'lonrel', 'n_spots', 'leader', 'mu', 'vec')
+
+
 def _slim(f):
+    """The features of a day without the masks and plage profiles: filling factors, counts, plage patch shapes and the
+    regions and pores (enough for track_regions and the catalogue tests of uninformed_debrecen.py)."""
     return dict(t=f['t'], date=f['date'], ff_sp=f['ff_sp'], ff_fc=f['ff_fc'], n_regions=len(f['regions']),
-                n_pores=len(f['pores']), shapes=f.get('shapes', np.zeros((0, 4))))
+                n_pores=len(f['pores']), shapes=f.get('shapes', np.zeros((0, 4))), surface=f.get('surface', np.nan),
+                regions=[{k: r[k] for k in REGION_KEYS} for r in f['regions']],
+                pores=[dict(area=p['area'], lat=p['lat'], vec=p['vec']) for p in f['pores']])
 
 
 def _decade_init(P, year0, t_min, t_max, seed):
@@ -1105,7 +1142,11 @@ def main(argv=None):
     t.add_argument('--k-grid', type=float, nargs='+', default=[10.0, 20.0, 40.0])
     t.add_argument('--tau-grid', type=float, nargs='+', default=[10.0, 20.0, 30.0])
     t.add_argument('--spotless-grid', type=float, nargs='+', default=[0.0, 1.0, 2.0])
+    t.add_argument('--ff-weight', type=float, default=1.0,
+                   help='weight of the plage filling factor of the windows in the cost of the faculae (profile: PROF_W)')
     t.add_argument('--cycle-amps', action='store_true', help='one amplitude per cycle (cycle_amp) in the cycle fit')
+    t.add_argument('--size-activity', action='store_true',
+                   help='peak-area lognormal against the activity (logA_mean_min, logA_sigma_min)')
     t.add_argument('--elong-grid', type=float, nargs='+', default=None,
                    help='fac_elong grid of the shape calibration (default: none, round plage, no shear)')
     t.add_argument('--tilt-grid', type=float, nargs='+', default=[0.0, 0.5, 1.0], help='fac_tilt grid')

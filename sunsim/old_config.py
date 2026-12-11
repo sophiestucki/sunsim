@@ -68,7 +68,8 @@ linearly to 0 below the smallest mu (limb_lim and limb_extrapolation are not use
 (convolve_spec_with_filt = False) and no Doppler shift; faculae: photosphere x bolometric limb brightening. res['spec']
 (n_times, n_wavelengths), res['spec_wv'] [A]. Photometry and spectroscopy are two simulations (res['starsim_spec']).
 The CCF of every cell is the CCF of its ring shifted by the rotation velocity of the cell, as in the old code (and with
-the old rigid rotation velocity, even with differential_rotation; the regions move with the differential rotation).
+the old rigid rotation velocity, even with differential_rotation; the regions move with the differential rotation;
+simulate_old_config(..., rotation_velocity='differential') uses the differential rotation for the velocities too).
 Below limb_lim: limb_extrapolation = 'linear': I(mu) = mu / limb_lim * I(limb_lim); 'constant': I(mu) = I at the
 smallest tabulated mu.
 
@@ -991,7 +992,7 @@ def _planet(cfg):
 
 def simulate_old_config(conf_file, times=None, observables=('lc',), spot_map=None, old_package=None, paths=None,
                         map_projection=None, reproduce_old_bugs=False, verbose=True, grids=None,
-                        active_regions_mask=None, quiet_velocity=None):
+                        active_regions_mask=None, quiet_velocity=None, rotation_velocity='rigid'):
     """Run SunSim with the parameters of an old configuration file (see the module docstring).
 
     conf_file   : path of the old .conf file
@@ -1019,6 +1020,9 @@ def simulate_old_config(conf_file, times=None, observables=('lc',), spot_map=Non
                   filling factors of sdo.load_filling_factors (no map is read); times defaults to its epochs.
     quiet_velocity : 2D maps and RV only: line-of-sight velocity of the quiet photosphere of every cell at every epoch
                   [m/s] (StarSim(quiet_velocity=...), e.g. supergranulation.quiet_velocity_field from HMI dopplergrams).
+    rotation_velocity : RV only. 'rigid' (default, as the old code): the cells are Doppler-shifted with the rigid rotation
+                  velocity, whatever differential_rotation. 'differential': with the velocity of the differential
+                  rotation of the configuration (StarSim's: Omega(lat) of the cell).
     Returns a dict with the keys of the old StarSim.results ('time', 'lc', 'flux', 'ff_ph', 'ff_sp', 'ff_fc', 'ff_pl',
     'rv', 'contrast', 'fwhm', 'bis', 'CCF', 'ccf_quiet', 'raw_xbis', 'raw_ybis', 'spec', 'spec_wv'), 'grids' (for the next call), 'report' and
     'starsim' (the new StarSim object; with 'spec' and other observables, the one of 'lc' / 'rv', and
@@ -1027,6 +1031,8 @@ def simulate_old_config(conf_file, times=None, observables=('lc',), spot_map=Non
     unknown = [o for o in observables if o not in ('lc', 'spec', 'rv', 'bis', 'fwhm', 'contrast')]
     if unknown:
         raise ValueError('unknown observables %s (old compute_forward: lc, spec, rv, bis, fwhm, contrast)' % unknown)
+    if rotation_velocity not in ('rigid', 'differential'):
+        raise ValueError("rotation_velocity must be 'rigid' or 'differential', got %r" % (rotation_velocity,))
     do_lc = 'lc' in observables
     do_spec = 'spec' in observables
     do_rv = any(o in observables for o in ('rv', 'bis', 'fwhm', 'contrast'))
@@ -1158,7 +1164,7 @@ def simulate_old_config(conf_file, times=None, observables=('lc',), spot_map=Non
                      mode=modes, planet_coverage='ramp' if cfg['_old_bugs'] else 'area',
                      bis_heights='old' if cfg['_old_bugs'] else 'fixed',
                      quiet_velocity=quiet_velocity if do_rv else None, **grids)
-        if do_rv:
+        if do_rv and rotation_velocity == 'rigid':
             # the old code Doppler-shifts the cells with the rigid rotation velocity (also with differential rotation)
             theta = np.arccos(zs * np.cos(-inclination) - xs * np.sin(-inclination))
             phi = np.arctan2(ys, xs * np.cos(-inclination) + zs * np.sin(-inclination))

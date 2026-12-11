@@ -1,0 +1,13 @@
+# Condor submit file, step 2 of pspt_cak.dag: the means over all the images (after the days)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/pspt_cak_collect.sh
+
+RequestCpus   = 1
+RequestMemory = 8GB
+RequestDisk   = 1GB
+
+Log    = logs/pspt_collect.log
+Output = logs/pspt_collect.out
+Error  = logs/pspt_collect.err
+
+Queue

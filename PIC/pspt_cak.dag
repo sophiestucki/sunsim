@@ -1,0 +1,9 @@
+# condor_submit_dag pspt_cak.dag : Ca II K intensity of the quiet Sun, network, plage (faculae) and spots of SDO/HMI
+# from the PSPT images, at every position of the disc (settings_pspt_cak.sh, pspt_cak.py):
+#   1. one job per day of pspt_cak_days.txt: the PSPT image(s) (kept in PSPT_DATA), the HMI identification of each, both on
+#      the common grid (pspt_cak_day.sub)
+#   2. the means over all the images (pspt_cak_collect.sub; it runs even if some days failed)
+JOB days    pspt_cak_day.sub
+JOB collect pspt_cak_collect.sub
+PARENT days CHILD collect
+SCRIPT POST days /bin/true
