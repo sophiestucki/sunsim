@@ -635,8 +635,9 @@ def _comparison_series(data, colours=None, obs_label='HARPS-N'):
 
 def plot_residual_histogram(data, ax=None, bins=30, unit='', colours=None, obs_label='HARPS-N'):
     """Histograms of the residuals 'res' (compare_photometry / compare_rv: one dict or a list), common bins, the RMS of
-    every case in the legend (the highest bar just below it), square axes. unit: written after the RMS and in the x
-    label. Returns ax."""
+    every case in the legend, square axes. The legend goes in the upper corner (left or right) with the lowest bars
+    under it, and the y axis is just high enough for these bars to stay below it. unit: written after the RMS and in
+    the x label. Returns ax."""
     import matplotlib.pyplot as plt
     if ax is None:
         _, ax = plt.subplots(figsize=(5, 5))
@@ -645,17 +646,30 @@ def plot_residual_histogram(data, ax=None, bins=30, unit='', colours=None, obs_l
         allres = np.concatenate([d['res'] for _, _, d in series])
         bins = np.linspace(allres.min(), allres.max(), int(bins) + 1)
     ax.set_box_aspect(1)                                 # square, as plot_obs_vs_sim
-    top = 0
+    counts = []
     for label, c, d in series:
-        n, _, _ = ax.hist(d['res'], bins=bins, histtype='step', color=c, linewidth=2,
-                          label='%s (RMS %.3g %s)' % (label, d['rms'], unit))
-        top = max(top, n.max())
+        n, edges, _ = ax.hist(d['res'], bins=bins, histtype='step', color=c, linewidth=2,
+                              label='%s\nRMS %.3g %s' % (label, d['rms'], unit))
+        counts.append(n)
     ax.set_xlabel('Res.%s' % (' [%s]' % unit if unit else ''))
     ax.set_ylabel('N')
-    leg = ax.legend(loc='upper left', fontsize='small')
-    if top > 0:   # the highest bar just below the legend
-        y0 = leg.get_window_extent(ax.figure.canvas.get_renderer()).transformed(ax.transAxes.inverted()).y0
-        ax.set_ylim(0, top / max(y0 - 0.04, 0.5))
+    if not counts:
+        return ax
+    counts = np.max(counts, axis=0)
+    ax.set_ylim(0, 1.05 * counts.max())
+    renderer = ax.figure.canvas.get_renderer()
+    best = None
+    for loc in ('upper left', 'upper right'):
+        leg = ax.legend(loc=loc, fontsize='x-small', handlelength=1.2, handletextpad=0.5, borderaxespad=0.3)
+        bb = leg.get_window_extent(renderer)
+        x0, x1 = bb.transformed(ax.transData.inverted()).intervalx
+        y0 = bb.transformed(ax.transAxes.inverted()).y0
+        under = counts[(edges[1:] > x0) & (edges[:-1] < x1)]
+        top = max(1.05 * counts.max(), (under.max() if len(under) else 0) / max(y0 - 0.03, 0.3))
+        if best is None or top < best[1]:
+            best = (loc, top)
+    ax.legend(loc=best[0], fontsize='x-small', handlelength=1.2, handletextpad=0.5, borderaxespad=0.3)
+    ax.set_ylim(0, best[1])
     return ax
 
 
@@ -673,6 +687,7 @@ def plot_obs_vs_sim(data, ax=None, unit='', colours=None, obs_label='HARPS-N', s
     if series:
         allv = np.concatenate([np.concatenate([d['obs'], d['obs'] - d['res']]) for _, _, d in series])
         lo, hi = np.nanmin(allv), np.nanmax(allv)
+        lo, hi = lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo)          # margin
         ax.plot([lo, hi], [lo, hi], 'k-', alpha=0.6, label='y = x')
         ax.set_xlim(lo, hi)
         ax.set_ylim(lo, hi)
