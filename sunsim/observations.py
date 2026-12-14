@@ -1,6 +1,7 @@
 """
 Comparison of a simulation of the Sun (from the SDO/HMI maps, sunsim.sdo) with the observations:
-  photometry   : total solar irradiance of SORCE/TIM (2003-2020, IDL .sav) and TSIS-1/TIM (2018-, csv)
+  photometry   : total solar irradiance of SORCE/TIM (LISIRD level-3 daily csv, 2015-2020, or IDL .sav, 2003-2020) and
+                 TSIS-1/TIM (LISIRD daily csv, 2018-); the uncertainty of the daily value from the csv (_tim_sigma)
   spectroscopy : HARPS-N solar telescope (csv of the public release: rv, fwhm, bis_span, contrast), averaged per day
 
 Times. The simulation is given in days since `start` (the epochs of make_sdo_maps(epoch='days'), t = 0 the day `start`
@@ -20,7 +21,7 @@ Typical use (see tutorial/tutorial_sdo.ipynb):
 
     from sunsim import observations as obs
     harps = obs.load_harpsn(path_csv, start='2015-07-18')
-    sorce, tsis = obs.load_sorce(path_sav, start='2015-07-18'), obs.load_tsis(path_csv, start='2015-07-18')
+    sorce, tsis = obs.load_sorce(path_csv, start='2015-07-18'), obs.load_tsis(path_csv, start='2015-07-18')
     cuts = obs.load_interventions(path_txt, start='2015-07-18')
     phot = [obs.compare_photometry(sorce, t_sim, flux_sim), obs.compare_photometry(tsis, t_sim, flux_sim)]
     rv = obs.compare_rv(harps, t_sim, rv_sim, interventions=cuts)
@@ -310,9 +311,41 @@ def daily_average(obs, start, keys=('rv', 'fwhm', 'bis', 'contrast')):
     return out
 
 
+def _tim_sigma(d):
+    """Uncertainty [W/m^2] of the daily TSI at 1 AU of a LISIRD TIM csv (d: DataFrame), for the variation from day to
+    day: sqrt(instrument_precision_1au^2 + solar_standard_deviation_1au^2), the noise of the instrument and the standard
+    deviation of the measurements in the day. Left out: instrument_accuracy_1au (absolute calibration, the same offset
+    every day, removed when the TSI is divided by its mean) and measurement_uncertainty_1au (the three in quadrature,
+    dominated by the accuracy). None if the columns are not there."""
+    cols = ('instrument_precision_1au (W/m^2)', 'solar_standard_deviation_1au (W/m^2)')
+    if not all(c in d for c in cols):
+        return None
+    return np.hypot(np.asarray(d[cols[0]], dtype=np.float64), np.asarray(d[cols[1]], dtype=np.float64))
+
+
+def _load_tim_csv(path, name, start, end, t_start):
+    """TSI of a LISIRD TIM daily csv (columns 'time (Julian Date)', 'tsi_1au (W/m^2)', and the uncertainties of
+    _tim_sigma when they are there); values <= 0 removed."""
+    import pandas as pd
+    d = pd.read_csv(path)
+    out = {'name': name, 'jd': np.asarray(d['time (Julian Date)'], dtype=np.float64),
+           'tsi': np.asarray(d['tsi_1au (W/m^2)'], dtype=np.float64)}
+    sigma = _tim_sigma(d)
+    if sigma is not None:
+        out['tsi_err'] = sigma
+    keep = np.isfinite(out['tsi']) & (out['tsi'] > 0)
+    out = _cut({k: (v[keep] if isinstance(v, np.ndarray) else v) for k, v in out.items()},
+               t_start if t_start is not None else start, end)
+    out['t'] = _days(out['jd'], start)
+    return out
+
+
 def load_sorce(path, start, end=None, t_start=None):
-    """SORCE/TIM total solar irradiance, IDL .sav (variables time [JD], tsi [W/m^2]); values <= 0 removed.
-    Returns a dict 'name', 'jd', 't' (days since start), 'tsi'."""
+    """SORCE/TIM total solar irradiance: LISIRD level-3 daily csv (sorce_tsi_24hr_l3.csv, as load_tsis, with 'tsi_err')
+    or IDL .sav (variables time [JD], tsi [W/m^2], no uncertainty); values <= 0 removed.
+    Returns a dict 'name', 'jd', 't' (days since start), 'tsi' and, from the csv, 'tsi_err' [W/m^2] (_tim_sigma)."""
+    if str(path).lower().endswith('.csv'):
+        return _load_tim_csv(path, 'SORCE/TIM', start, end, t_start)
     from scipy.io import readsav
     d = readsav(path)
     jd, tsi = np.asarray(d['time'], dtype=np.float64), np.asarray(d['tsi'], dtype=np.float64)
@@ -323,16 +356,10 @@ def load_sorce(path, start, end=None, t_start=None):
 
 
 def load_tsis(path, start, end=None, t_start=None):
-    """TSIS-1/TIM total solar irradiance, csv (columns 'time (Julian Date)', 'tsi_1au (W/m^2)'); values <= 0 removed.
-    Returns a dict 'name', 'jd', 't' (days since start), 'tsi'."""
-    import pandas as pd
-    d = pd.read_csv(path)
-    jd = np.asarray(d['time (Julian Date)'], dtype=np.float64)
-    tsi = np.asarray(d['tsi_1au (W/m^2)'], dtype=np.float64)
-    keep = np.isfinite(tsi) & (tsi > 0)
-    out = _cut({'name': 'TSIS-1', 'jd': jd[keep], 'tsi': tsi[keep]}, t_start if t_start is not None else start, end)
-    out['t'] = _days(out['jd'], start)
-    return out
+    """TSIS-1/TIM total solar irradiance, LISIRD daily csv (columns 'time (Julian Date)', 'tsi_1au (W/m^2)' and, when
+    they are there, the uncertainties of _tim_sigma); values <= 0 removed.
+    Returns a dict 'name', 'jd', 't' (days since start), 'tsi' and, with the uncertainties, 'tsi_err' [W/m^2]."""
+    return _load_tim_csv(path, 'TSIS-1', start, end, t_start)
 
 
 def load_interventions(path, start):
@@ -371,20 +398,21 @@ def best_shift_match(t_obs, y_obs, t_sim, y_sim, shifts=(-1, 0, 1)):
 def compare_photometry(tsi, t_sim, flux_sim, shift=0):
     """Observed TSI (load_sorce / load_tsis) against the simulated flux (t_sim in days since start), matched by day.
     Both are divided by their mean over the matched days. Returns a dict: 'name', 't' (simulated epochs of the matched
-    days), 'obs', 'sim' [ppm, 1e6 (x/<x> - 1)], 'res' = obs - sim [ppm], 'mad', 'rms' (of res), 'mad_obs', 'rms_obs'
-    (of obs), 'n', and 'offset' [ppm]: 1e6 (<sim matched> / <sim all> - 1), added to sim by the plots so that several
+    days), 'obs', 'sim' [ppm, 1e6 (x/<x> - 1)], 'obs_err' [ppm] (tsi['tsi_err'] / <obs>; NaN without it), 'res' = obs -
+    sim [ppm], 'mad', 'rms' (of res), 'mad_obs', 'rms_obs' (of obs), 'n', and 'offset' [ppm]: 1e6 (<sim matched> / <sim all> - 1), added to sim by the plots so that several
     instruments are on the same scale (the mean of the whole simulation; obs: see photometry_offsets)."""
     t_sim, flux_sim = np.asarray(t_sim, dtype=np.float64), np.asarray(flux_sim, dtype=np.float64)
     io, i_s = match_days(tsi['t'], t_sim, shift)
     out = {'name': tsi.get('name', 'TSI'), 'n': len(io)}
     if len(io) == 0:
-        return {**out, 't': np.zeros(0), 'obs': np.zeros(0), 'sim': np.zeros(0), 'res': np.zeros(0), 'mad': np.nan,
-                'rms': np.nan, 'mad_obs': np.nan, 'rms_obs': np.nan, 'offset': 0.0}
+        return {**out, 't': np.zeros(0), 'obs': np.zeros(0), 'sim': np.zeros(0), 'obs_err': np.zeros(0),
+                'res': np.zeros(0), 'mad': np.nan, 'rms': np.nan, 'mad_obs': np.nan, 'rms_obs': np.nan, 'offset': 0.0}
     o, s = tsi['tsi'][io], flux_sim[i_s]
     obs, sim = 1e6 * (o / o.mean() - 1), 1e6 * (s / s.mean() - 1)
+    err = 1e6 * tsi['tsi_err'][io] / o.mean() if 'tsi_err' in tsi else np.full(len(io), np.nan)
     res = obs - sim
-    return {**out, 't': t_sim[i_s], 'obs': obs, 'sim': sim, 'res': res, 'mad': mad(res), 'rms': rms(res),
-            'mad_obs': mad(obs), 'rms_obs': rms(obs), 'offset': 1e6 * (s.mean() / np.nanmean(flux_sim) - 1)}
+    return {**out, 't': t_sim[i_s], 'obs': obs, 'sim': sim, 'obs_err': err, 'res': res, 'mad': mad(res),
+            'rms': rms(res), 'mad_obs': mad(obs), 'rms_obs': rms(obs), 'offset': 1e6 * (s.mean() / np.nanmean(flux_sim) - 1)}
 
 
 def _periods(t, cuts):

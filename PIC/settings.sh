@@ -12,7 +12,7 @@ SIZE=512
 # observations for the statistics of every set (python -m sunsim.observations stats)
 HARPSN=/data/spotless/scratch/sstucki/starsim/observations/harpn_sun_release_timeseries_2015-2025.csv
 INTERVENTIONS=/data/spotless/scratch/sstucki/starsim/observations/harpsn_intervention_days.txt
-SORCE="/data/spotless/scratch/sstucki/starsim/observations/DataSSI - SORCE.sav"
+SORCE=/data/spotless/scratch/sstucki/starsim/observations/sorce_tsi_24hr_l3.csv
 TSIS=/data/spotless/scratch/sstucki/starsim/observations/tsis_tsi_24hr.csv
 WINDOW=""          # e.g. WINDOW="--window 2021-01-01 2024-01-01": only these epochs in the statistics
 

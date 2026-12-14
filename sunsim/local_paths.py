@@ -44,7 +44,7 @@ KEYS = {
     'sun_mask_data':    'input data of the solar mask notebooks (making_mask.ipynb, masks.ipynb)',
     'harpsn_sun':       'HARPS-N solar telescope csv of the public release (sunsim.observations.load_harpsn)',
     'harpsn_interventions': 'text file with the dates of the HARPS-N interventions, one YYYY-MM-DD per line',
-    'sorce_tsi':        'SORCE/TIM total solar irradiance, IDL .sav with time [JD] and tsi (sunsim.observations.load_sorce)',
+    'sorce_tsi':        'SORCE/TIM total solar irradiance, LISIRD sorce_tsi_24hr_l3.csv or IDL .sav (sunsim.observations.load_sorce)',
     'tsis_tsi':         'TSIS-1/TIM total solar irradiance csv, tsis_tsi_24hr.csv (sunsim.observations.load_tsis)',
     'old_sdo_identification': 'identification_utils.py of the previous SDO pipeline (analysis/sdo_old_classification.py)',
     'ref_rv_10_years':  'RV of the 10-year run of the old StarSim (analysis/sdo_old_vs_new_harpsn.py, optional)',
