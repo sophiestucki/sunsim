@@ -617,6 +617,73 @@ def plot_rv_comparison(rv, ax=None, ax_res=None, t0=0.0, obs_label='HARPS-N', si
     return ax, ax_res
 
 
+def _comparison_series(data, colours=None, obs_label='HARPS-N'):
+    """(label, colour, dict) of every non-empty comparison (compare_photometry / compare_rv: one dict or a list), with
+    the colours of plot_photometry_comparison / plot_rv_comparison."""
+    data = [data] if isinstance(data, dict) else list(data)
+    defaults = [COLOURS['sorce'], COLOURS['tsis'], '#2a9d8f', '#e76f51']
+    out = []
+    for k, d in enumerate(data):
+        if d['n'] == 0:
+            continue
+        if 'quantity' in d:
+            out.append((obs_label, (colours or {}).get(obs_label, COLOURS['harpsn']), d))
+        else:
+            out.append((d['name'], (colours or {}).get(d['name'], defaults[k % len(defaults)]), d))
+    return out
+
+
+def plot_residual_histogram(data, ax=None, bins=30, unit='', colours=None, obs_label='HARPS-N'):
+    """Histograms of the residuals 'res' (compare_photometry / compare_rv: one dict or a list), common bins, the RMS of
+    every case in the legend (the highest bar just below it), square axes. unit: written after the RMS and in the x
+    label. Returns ax."""
+    import matplotlib.pyplot as plt
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 5))
+    series = _comparison_series(data, colours, obs_label)
+    if np.isscalar(bins) and series:
+        allres = np.concatenate([d['res'] for _, _, d in series])
+        bins = np.linspace(allres.min(), allres.max(), int(bins) + 1)
+    ax.set_box_aspect(1)                                 # square, as plot_obs_vs_sim
+    top = 0
+    for label, c, d in series:
+        n, _, _ = ax.hist(d['res'], bins=bins, histtype='step', color=c, linewidth=2,
+                          label='%s (RMS %.3g %s)' % (label, d['rms'], unit))
+        top = max(top, n.max())
+    ax.set_xlabel('Res.%s' % (' [%s]' % unit if unit else ''))
+    ax.set_ylabel('N')
+    leg = ax.legend(loc='upper left', fontsize='small')
+    if top > 0:   # the highest bar just below the legend
+        y0 = leg.get_window_extent(ax.figure.canvas.get_renderer()).transformed(ax.transAxes.inverted()).y0
+        ax.set_ylim(0, top / max(y0 - 0.04, 0.5))
+    return ax
+
+
+def plot_obs_vs_sim(data, ax=None, unit='', colours=None, obs_label='HARPS-N', sim_label='SunSim'):
+    """Simulated against observed values (compare_photometry / compare_rv: one dict or a list) with the line y = x.
+    The simulation is obs - res: the simulation itself for the photometry, the simulation plus the offset of its
+    instrumental period for compare_rv, so that the distance to y = x is the residual. Returns ax."""
+    import matplotlib.pyplot as plt
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 5))
+    series = _comparison_series(data, colours, obs_label)
+    for label, c, d in series:
+        c = COLOURS['sim'] if 'quantity' in d and not (colours or {}).get(label) else c   # RV: the SunSim orange
+        ax.plot(d['obs'], d['obs'] - d['res'], 'o', color=c, alpha=0.4, label=label)
+    if series:
+        allv = np.concatenate([np.concatenate([d['obs'], d['obs'] - d['res']]) for _, _, d in series])
+        lo, hi = np.nanmin(allv), np.nanmax(allv)
+        ax.plot([lo, hi], [lo, hi], 'k-', alpha=0.6, label='y = x')
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(lo, hi)
+    ax.set_aspect('equal')
+    u = ' [%s]' % unit if unit else ''
+    ax.set_xlabel('%s%s' % ('Observed' if len(series) != 1 else series[0][0], u))
+    ax.set_ylabel('%s%s' % (sim_label, u))
+    ax.legend(loc='upper left', fontsize='small')
+    return ax
+
+
 def plot_comparison(photometry=None, rv=None, start=None, t0=0.0, figsize=(15, 9), save=None, **kw):
     """Figure of the comparison: TSI and its residuals (photometry: compare_photometry, one dict or a list) and RV (or
     another quantity) and its residuals (rv: compare_rv, one dict or a list), panels sharing the time axis.
