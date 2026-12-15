@@ -60,6 +60,10 @@ order with ccf_weight_lines, weights normalised to 1), velocity grid -range..ran
   facula_B = B ([star], not in the old code; mps and mps_highres): mean field of the faculae [G]. The MURaM faculae
                 are the 200 G simulation (MURAM_FACULA_B); with another B every facula intensity (low and high
                 resolution, every mu) is (1 - B/200) I_quiet + B/200 I_faculae, extrapolated linearly above 200 G.
+  muram_shift = v ([star], not in the old code; mps and mps_highres): global Doppler shift [m/s] of every MURaM
+                spectrum (quiet, faculae and so the spots, low and high resolution, every mu): wavelengths x (1 + v / c).
+                The spots with remove_bis_spot = 1 stay at the velocity of the mask: the shift moves the quiet and the
+                faculae with respect to them.
   mps_highres : the MURaM high resolution spectrum is interpolated at the mu of every ring and its CCF is computed in
                 every ring (highres_mu = 1); the spot as in mps. The CCF amplitude of every ring is its brightness.
 Spectroscopy ('spec', the observable of the old compute_forward added by O. Porqueras): spectrum of one cell of every
@@ -211,6 +215,7 @@ OPTION_DEFAULTS = [
     ('star', 'convective_shift', float, 0.0, 'no bisector added'),
     ('star', 'dumusque_mu_scaling', str, '', 'the same Dumusque bisector at every mu (old code)'),
     ('star', 'facula_B', float, 200.0, 'the MURaM faculae as they are (200 G)'),
+    ('star', 'muram_shift', float, 0.0, 'the MURaM spectra at the velocity of their files'),
     ('star', 'differential_rotation', float, 0.0, 'rigid rotation'),
     ('rv', 'ccf_template', str, 'mask', 'mask'),
     ('rv', 'ccf_weight_lines', int, 0, 'lines not weighted by order'),
@@ -342,6 +347,9 @@ def read_old_config(conf_file, old_package=None, observables=('lc',), paths=None
     if cfg['facula_B'] != MURAM_FACULA_B and cfg['spectral_library'] not in ('mps', 'mps_highres'):
         raise ValueError('facula_B = %g: only with the MURaM spectra (spectral_library mps or mps_highres), got %s'
                          % (cfg['facula_B'], cfg['spectral_library']))
+    if cfg['muram_shift'] != 0 and cfg['spectral_library'] not in ('mps', 'mps_highres'):
+        raise ValueError('muram_shift = %g: only with the MURaM spectra (spectral_library mps or mps_highres), got %s'
+                         % (cfg['muram_shift'], cfg['spectral_library']))
     if cfg['spectral_library'] in ('mps', 'mps_highres'):
         # only a folder of the same name is accepted in place of a missing one (other MURaM spectra are not substituted)
         cfg['mps_folder'] = find(cfg['mps_spectra_folder'].rstrip('/'), ['.'], 'mps_spectra_folder', is_dir=True)
@@ -422,13 +430,15 @@ def _muram(cfg, kind, surface):
 
 
 def _read_muram(cfg, kind, surface):
-    """The intensities of one file of MURAM_FILES, as _muram returns them."""
+    """The intensities of one file of MURAM_FILES, as _muram returns them; wavelengths x (1 + muram_shift / c)."""
     data = np.load(Path(cfg['mps_folder']) / MURAM_FILES[(kind, surface)], allow_pickle=True).item()
     cfg['_muram_first_mu'] = float(next(iter(data)))      # the first angle of the file (1.0): the old code's flnp[0]
+    doppler = 1 + cfg.get('muram_shift', 0.0) * 100 / C_CGS
     out = {}
     for key in sorted(data, key=float):
         wav = np.asarray(data[key]['wav'], dtype=np.float64)
-        out[float(key)] = (wav, np.asarray(data[key]['intensity'], dtype=np.float64) / (1e-8 * wav)**2 * C_CGS)
+        f = np.asarray(data[key]['intensity'], dtype=np.float64) / (1e-8 * wav)**2 * C_CGS
+        out[float(key)] = (wav * doppler if doppler != 1 else wav, f)
         if np.isnan(out[float(key)][1]).any():
             cfg.setdefault('_notes', set()).add('%s contains NaN (mu = %s): the outputs that use it are NaN, as with '
                                                 'the old code' % (MURAM_FILES[(kind, surface)], key))

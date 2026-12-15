@@ -1,0 +1,13 @@
+# Condor submit file, step 3 of sweep_facula_B_keepbis.dag: the table of all the sets (after run_facula_B_keepbis.sub)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/collect_facula_B_keepbis.sh
+
+RequestCpus   = 1
+RequestMemory = 4GB
+RequestDisk   = 1GB
+
+Log    = logs/collect_facula_B_keepbis.log
+Output = logs/collect_facula_B_keepbis.out
+Error  = logs/collect_facula_B_keepbis.err
+
+Queue
