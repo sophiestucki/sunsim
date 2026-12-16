@@ -1,5 +1,5 @@
 # Condor submit file, step 1 of sweep_facula_B_keepbis.dag: the grids (sweep_facula_B.dag, remove_bis_spot = 0) of every line of
-# parameters_facula_B_keepbis.txt, one job each
+# parameters_facula_B.txt, one job each
 Universe   = vanilla
 Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/build_grids_facula_B_keepbis.sh
 
@@ -14,4 +14,4 @@ Log    = logs/build_grids_facula_B_keepbis_T_$(Temp)_Bfc_$(B_fc).log
 Output = logs/build_grids_facula_B_keepbis_T_$(Temp)_Bfc_$(B_fc).out
 Error  = logs/build_grids_facula_B_keepbis_T_$(Temp)_Bfc_$(B_fc).err
 
-Queue noise_th, B_th, I_th, A_th, B_fc, Temp from parameters_facula_B_keepbis.txt
+Queue noise_th, B_th, I_th, A_th, B_fc, Temp from parameters_facula_B.txt

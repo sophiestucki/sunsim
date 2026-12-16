@@ -1,0 +1,20 @@
+# Condor submit file, step 2 of simplified_regions.dag: the days still missing and the filling factors of every
+# scenario of scenarios_simplified.txt, after identify_simplified.sub
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/aggregate_simplified.sh
+
+# $1 = workers (days still missing, if a block of identify_simplified.sub failed)
+Arguments  = "2"
+
+RequestCpus   = 2
+RequestMemory = 24GB
+RequestDisk   = 1GB
+
+Log    = logs/aggregate_simplified.log
+Output = logs/aggregate_simplified.out
+Error  = logs/aggregate_simplified.err
+
+stream_output = True
+stream_error  = True
+
+Queue

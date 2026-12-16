@@ -1,5 +1,5 @@
 #!/bin/bash
-# Step 1 of sweep_facula_B_keepbis.dag (one job per line of parameters_facula_B_keepbis.txt): the configuration of
+# Step 1 of sweep_facula_B_keepbis.dag (one job per line of parameters_facula_B.txt): the configuration of
 # sweep_facula_B.dag with remove_bis_spot = 0, and its grids (nothing is computed if they are there):
 #   bash build_grids_facula_B_keepbis.sh <threads> <Temp> <B_fc>
 PIPELINES=/nfs/pic.es/user/s/sstucki/sunsim/PIC

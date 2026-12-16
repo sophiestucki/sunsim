@@ -1,0 +1,20 @@
+# Condor submit file, step 1 of simplified_regions.dag: identification + simplified regions at 4096 px in 80 blocks
+# of days (N_BLOCKS of settings_simplified.sh: keep the two equal)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/identify_simplified.sh
+
+# $1 = workers (days at the same time in the job: ~4-5 GB of memory each at 4096 px), $2 = block
+Arguments = "4 $(Process)"
+
+RequestCpus   = 4
+RequestMemory = 24GB
+RequestDisk   = 1GB
+
+Log    = logs/identify_simplified_$(Process).log
+Output = logs/identify_simplified_$(Process).out
+Error  = logs/identify_simplified_$(Process).err
+
+stream_output = True
+stream_error  = True
+
+Queue 80

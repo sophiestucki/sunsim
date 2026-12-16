@@ -4,7 +4,7 @@
 # the bisector of its MURaM CCF, and the Dumusque bisector times mu is added to it (keep_dumusque_mu of
 # sweep_components_keepbis.dag). Spot - quiet is then the Dumusque term only, whatever the absolute velocity of MURaM
 # (analysis/muram_shift_spot_transit.ipynb). Everything else as sweep_facula_B.dag.
-#   parameters_facula_B_keepbis.txt : noise_th, B_th, I_th, A_th, B_fc, Temp (the lines of parameters_facula_B.txt)
+#   parameters_facula_B.txt : noise_th, B_th, I_th, A_th, B_fc, Temp, the same file as sweep_facula_B.dag (all its sets)
 # The identification of sweep_facula_B.dag is reused (read only: the filling factors do not depend on the spectra);
 # configurations, grids and simulations in ${BASE_KB}. Sourced by build_grids_facula_B_keepbis.sh,
 # run_facula_B_keepbis.sh and collect_facula_B_keepbis.sh.
@@ -19,7 +19,7 @@ CONFS=${BASE_KB}/confs
 GRIDS=${BASE_KB}/grids
 SETS=${BASE_KB}/sets_${TAG}            # <name>/ : simulation and stats.json of every line of the parameter file
 IDENT=${IDENT_FB}
-PARAMS=${PIPELINES}/parameters_facula_B_keepbis.txt
+PARAMS=${PIPELINES}/parameters_facula_B.txt         # the sets of sweep_facula_B.dag
 
 # names of the configuration and of the grids of a (Temp, B_fc):  conf_name_keepbis <Temp> <B_fc>
 conf_name_keepbis() {

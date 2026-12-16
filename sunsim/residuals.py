@@ -361,12 +361,13 @@ class ResidualAnalysis:
         self.injection = out
         return out
 
-    def detection_rate(self, fap=None, period_tol=None, at_period=None, injection=None):
+    def detection_rate(self, fap=None, period_tol=None, at_period=None, injection=None, amp_tol=None):
         """Percentage of the injections (inject) detected, shape (n_amplitudes, n_periods):
           FAP <= fap (default the fap of inject);
           period_tol: and the GLS period within period_tol (relative) of the injected period;
           at_period : instead, the GLS period within period_tol (default 0.1) of at_period (e.g. the rotation of the
-                      star, 26 days) and closer to it than the injected period (the signal found is not the planet)."""
+                      star, 26 days) and closer to it than the injected period (the signal found is not the planet);
+          amp_tol   : and the semi-amplitude of the GLS peak within amp_tol (relative) of the injected one."""
         inj = self.injection if injection is None else injection
         if inj is None:
             raise ValueError('run inject first')
@@ -379,6 +380,9 @@ class ResidualAnalysis:
             found &= (d <= tol) & (d < np.abs(P_inj - at_period) / at_period)
         elif period_tol is not None:
             found &= np.abs(inj['P'] - P_inj) / P_inj <= period_tol
+        if amp_tol is not None:
+            K_inj = inj['amplitudes'][None, :, None]
+            found &= np.abs(inj['amp'] - K_inj) / K_inj <= amp_tol
         return 100 * found.mean(axis=2).T
 
     def detection_limit(self, level=50, injection=None, **kw):

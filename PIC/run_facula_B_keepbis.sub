@@ -1,4 +1,4 @@
-# Condor submit file, step 2 of sweep_facula_B_keepbis.dag: one simulation per line of parameters_facula_B_keepbis.txt
+# Condor submit file, step 2 of sweep_facula_B_keepbis.dag: one simulation per line of parameters_facula_B.txt
 # (noise_th, B_th, I_th, A_th, B_fc, Temp), after build_grids_facula_B_keepbis.sub (identification: sweep_facula_B.dag)
 Universe   = vanilla
 Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/run_facula_B_keepbis.sh
@@ -18,4 +18,4 @@ Error  = logs/facula_B_keepbis_noise_$(noise_th)_I_$(I_th)_A_th_$(A_th)_Bfc_$(B_
 stream_output = True
 stream_error  = True
 
-Queue noise_th, B_th, I_th, A_th, B_fc, Temp from parameters_facula_B_keepbis.txt
+Queue noise_th, B_th, I_th, A_th, B_fc, Temp from parameters_facula_B.txt

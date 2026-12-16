@@ -1,5 +1,5 @@
 #!/bin/bash
-# Step 2 of sweep_facula_B_keepbis.dag (one job per line of parameters_facula_B_keepbis.txt): simulation of the decade from the
+# Step 2 of sweep_facula_B_keepbis.dag (one job per line of parameters_facula_B.txt): simulation of the decade from the
 # identification of its thresholds with the grids of its (Temp, B_fc) (build_grids_facula_B_keepbis.sh): light curve, RV,
 # FWHM, BIS, contrast and CCF time series, then the MAD and RMS against the observations (stats.json):
 #   bash run_facula_B_keepbis.sh <threads> <noise_th> <B_th> <I_th> <A_th> <B_fc> <Temp>

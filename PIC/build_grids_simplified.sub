@@ -1,0 +1,17 @@
+# Condor submit file, step 3 of simplified_regions.dag: the configuration and the grids of the chosen set
+# (parameters_simplified.txt), after aggregate_simplified.sub
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/build_grids_simplified.sh
+
+# $1 = threads
+Arguments  = "1"
+
+RequestCpus   = 10
+RequestMemory = 16GB
+RequestDisk   = 10GB
+
+Log    = logs/build_grids_simplified.log
+Output = logs/build_grids_simplified.out
+Error  = logs/build_grids_simplified.err
+
+Queue

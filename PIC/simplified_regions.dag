@@ -1,0 +1,23 @@
+# condor_submit_dag simplified_regions.dag : the decade with the chosen set (parameters_simplified.txt: noise_th, B_th,
+# I_th, A_th, B_fc, Temp, remove_bis_spot; 4096 px, 60 rings, hmi.M_45s, the configuration of sweep_facula_B.dag) and
+# simplified regions (simplified_regions.py, scenarios_simplified.txt): as usual, circles of the same projected area
+# at the centres of gravity, then at most N = 10 ... 1 spots, faculae, or both per day. Everything in
+# ${BASE}/simplified_regions (settings_simplified.sh):
+#   1. identification + simplification in 80 blocks of days (identify_simplified.sub)
+#   2. the days still missing, then the filling factors of every scenario (aggregate_simplified.sub)
+#   3. the configuration and grids of the chosen set, copied from sweep_facula_B(_keepbis) if there (build_grids_simplified.sub)
+#   4. one simulation per scenario (run_simplified.sub)
+#   5. table of the RMS against HARPS-N, SORCE, TSIS-1 (collect_simplified.sub; it runs even if some scenarios failed)
+# B_fc and remove_bis_spot are needed from step 3 on: fill them in parameters_simplified.txt before step 2 ends (or
+# submit the rescue DAG after). Figures: simplified_regions.ipynb
+JOB ident     identify_simplified.sub
+JOB aggregate aggregate_simplified.sub
+JOB grids     build_grids_simplified.sub
+JOB sets      run_simplified.sub
+JOB collect   collect_simplified.sub
+PARENT ident     CHILD aggregate
+PARENT aggregate CHILD grids
+PARENT grids     CHILD sets
+PARENT sets      CHILD collect
+SCRIPT POST ident /bin/true
+SCRIPT POST sets  /bin/true
