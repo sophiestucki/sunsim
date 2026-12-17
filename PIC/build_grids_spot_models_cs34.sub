@@ -1,0 +1,16 @@
+# Condor submit file, step 1 of spot_models_cs34.dag (CS = 3, 4): the grids of every line of grids_spot_models_cs34.txt (Temp, B_fc, CS), one job each
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/build_grids_spot_models.sh
+
+# $1 = threads, $2 = Temp, $3 = B_fc, $4 = CS
+Arguments  = "1 $(Temp) $(B_fc) $(CS)"
+
+RequestCpus   = 10
+RequestMemory = 16GB
+RequestDisk   = 10GB
+
+Log    = logs/build_grids_spot_models_cs34_T_$(Temp)_Bfc_$(B_fc)_CS_$(CS).log
+Output = logs/build_grids_spot_models_cs34_T_$(Temp)_Bfc_$(B_fc)_CS_$(CS).out
+Error  = logs/build_grids_spot_models_cs34_T_$(Temp)_Bfc_$(B_fc)_CS_$(CS).err
+
+Queue Temp, B_fc, CS from grids_spot_models_cs34.txt

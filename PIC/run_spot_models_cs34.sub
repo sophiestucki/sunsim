@@ -1,0 +1,21 @@
+# Condor submit file, step 2 of spot_models_cs34.dag (CS = 3, 4): one simulation per line of parameters_spot_models_cs34.txt
+# (noise_th, B_th, I_th, A_th, B_fc, Temp, CS), after build_grids_spot_models_cs34.sub (identification: sweep_facula_B.dag)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/run_spot_models.sh
+
+# $1 = OMP_NUM_THREADS, $2 = noise_th, $3 = B_th, $4 = I_th, $5 = A_th, $6 = B_fc, $7 = Temp, $8 = CS
+Arguments = "8 $(noise_th) $(B_th) $(I_th) $(A_th) $(B_fc) $(Temp) $(CS)"
+
+max_materialize = 50
+RequestCpus   = 8
+RequestMemory = 24GB
+RequestDisk   = 1GB
+
+Log    = logs/spot_models_A_th_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_CS_$(CS).log
+Output = logs/spot_models_A_th_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_CS_$(CS).out
+Error  = logs/spot_models_A_th_$(A_th)_Bfc_$(B_fc)_T_$(Temp)_CS_$(CS).err
+
+stream_output = True
+stream_error  = True
+
+Queue noise_th, B_th, I_th, A_th, B_fc, Temp, CS from parameters_spot_models_cs34.txt

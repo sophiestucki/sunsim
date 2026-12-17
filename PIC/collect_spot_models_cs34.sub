@@ -1,0 +1,13 @@
+# Condor submit file, step 3 of spot_models_cs34.dag: the table of all the sets of spot_models (after run_spot_models_cs34.sub)
+Universe   = vanilla
+Executable = /nfs/pic.es/user/s/sstucki/sunsim/PIC/collect_spot_models_cs34.sh
+
+RequestCpus   = 1
+RequestMemory = 4GB
+RequestDisk   = 1GB
+
+Log    = logs/collect_spot_models_cs34.log
+Output = logs/collect_spot_models_cs34.out
+Error  = logs/collect_spot_models_cs34.err
+
+Queue

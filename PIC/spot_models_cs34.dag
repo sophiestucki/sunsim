@@ -1,0 +1,14 @@
+# condor_submit_dag spot_models_cs34.dag : spot_models.dag for CS (convective_shift) = 3, 4 (T_sp = 487, 668 K, A_th = 0,
+# 5, 10, 20, 50, B_fc = 200-400 G step 25, noise_th 8, B_th 24, I_th 0.87: parameters_spot_models_cs34.txt, 180
+# simulations), same scripts, settings and folders as spot_models.dag (new set names: nothing of spot_models.dag is
+# overwritten). The identification of sweep_facula_B.dag is reused: it must be there.
+#   1. the grids of every (Temp, B_fc, CS) of grids_spot_models_cs34.txt (build_grids_spot_models_cs34.sub, 18 jobs)
+#   2. one simulation per line of parameters_spot_models_cs34.txt (run_spot_models_cs34.sub)
+#   3. table of all the sets of spot_models.dag and spot_models_cs34.dag, sweep_stats_all.csv (collect_spot_models_cs34.sub)
+# Figures and comparison of the spot models (all the CS): spot_models.ipynb
+JOB grids     build_grids_spot_models_cs34.sub
+JOB sets      run_spot_models_cs34.sub
+JOB collect   collect_spot_models_cs34.sub
+PARENT grids CHILD sets
+PARENT sets  CHILD collect
+SCRIPT POST sets  /bin/true
